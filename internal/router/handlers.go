@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/awlx/llm-router/internal/config"
 )
 
 func (r *Router) models(writer http.ResponseWriter) {
@@ -19,6 +21,9 @@ func (r *Router) models(writer http.ResponseWriter) {
 	for _, id := range ids {
 		documents = append(documents, r.snapshot.documents[id])
 	}
+	if r.auto != nil && autoNameFree(r.snapshot) {
+		documents = append(documents, autoDocument)
+	}
 	r.mu.RUnlock()
 	writer.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(writer).Encode(modelDocument{Object: "list", Data: documents})
@@ -27,6 +32,9 @@ func (r *Router) models(writer http.ResponseWriter) {
 func (r *Router) model(writer http.ResponseWriter, id string) {
 	r.mu.RLock()
 	document, ok := r.snapshot.documents[id]
+	if !ok && id == config.AutoModel && r.auto != nil && autoNameFree(r.snapshot) {
+		document, ok = autoDocument, true
+	}
 	r.mu.RUnlock()
 	if !ok {
 		writeError(writer, http.StatusNotFound, fmt.Sprintf("model %q does not exist", id), "invalid_request_error", "model_not_found")

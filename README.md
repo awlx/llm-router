@@ -4,7 +4,7 @@ Use one API address for several model servers.
 The router reads each server's model list and sends requests to the matching server.
 
 - Works with vLLM, TensorFold and LM Studio.
-- Keeps model names and request bodies unchanged.
+- Keeps model names and request bodies unchanged. Optional [auto routing](#auto-routing) changes only the `model` field.
 - Supports streaming, chat completions, completions, responses and embeddings.
 - Rejects duplicate model IDs instead of choosing a server.
 - Returns errors in the OpenAI error format.
@@ -138,10 +138,89 @@ Run `llm-router -version` to show the installed version.
 | `trusted_proxies` | `["127.0.0.0/8", "::1/128"]` | Proxy addresses or CIDR ranges that can set the client IP with `X-Forwarded-For`. Set `[]` to ignore the header. |
 | `model_metadata` | | Extra fields for model entries in `GET /v1/models`. |
 | `cors_allowed_origins` | | Browser origins for CORS. See [Browser clients](#browser-clients). |
+| `auto_routing` | | Enables the model `auto`. See [Auto routing](#auto-routing). |
 
 If a server has an API key, the router sends `Authorization: Bearer <key>`
 to that server. This replaces the `Authorization` header of the client for
 that server only. For other servers, the router sends the client header unchanged.
+
+## Auto routing
+
+Auto routing is off by default. With `auto_routing`, clients can send
+`model: "auto"`. The router selects one model and server for the conversation
+so the server can reuse its prompt cache. Requests that name a model bypass
+selection.
+
+Example `config.json`. Replace the URLs and model IDs with your own.
+
+```json
+{
+  "listen": "127.0.0.1:1234",
+  "endpoints": [
+    {"name": "node-a", "url": "http://192.0.2.10:8000"},
+    {"name": "node-b", "url": "http://192.0.2.11:8000"}
+  ],
+  "auto_routing": {
+    "selector_model": "small-model",
+    "fallback_model": "strong-model",
+    "candidates": {
+      "fast-model": "Summaries, extraction and routine code edits with a clear result.",
+      "strong-model": "Unclear problems, changes across components and tasks with trade-offs."
+    }
+  }
+}
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `selector_model` | | Discovered model ID that selects a candidate. It must support non-streaming chat completions. |
+| `selector_timeout_ms` | `1000` | Time limit for the selector call. |
+| `fallback_model` | | Candidate to use if the selector fails. Empty: the request fails. |
+| `candidates` | | Model IDs and a short description of the tasks for each model. |
+
+The router reads the capabilities of each candidate from its entry in
+`GET /v1/models`. Set missing values with `model_metadata`:
+
+| Field | Capability |
+| --- | --- |
+| `architecture.input_modalities` contains `image` | Image input |
+| `supported_parameters` contains `tools` | Tool calls |
+| `supported_parameters` contains `response_format` or `structured_outputs` | Structured output |
+| `context_length` or `max_model_len` | Context window size |
+
+If image, tool or structured output support is not listed, the router treats it
+as unsupported. If the context window size is known, an explicit output token
+limit must be smaller than it. The router does not count prompt tokens or
+check that the prompt and output fit together.
+
+Clients:
+
+- Send `model: "auto"` to `POST /v1/chat/completions`.
+- If the client supports custom headers, send `X-LLM-Conversation-ID` with a
+  random UUID and reuse it with the same `Authorization` header for every turn.
+  If the header is absent, the router matches the conversation using hashes of
+  its non-system messages. It does not retain those messages.
+- Read the selected model from the response header `X-LLM-Selected-Model`.
+
+Selection:
+
+1. The router removes candidates that are not available or do not have a
+   necessary capability. If one candidate stays, the router uses it.
+2. The router sends the descriptions and up to 4 KiB of user text to the
+   selector. Use a selector server you trust with this text. The router does
+   not send images or client credentials to the selector.
+3. If the selector fails, the router uses `fallback_model` if it is eligible.
+
+The router does not change the model of a conversation. If the server of the
+model is not available, the router returns `503`. If a later turn needs a
+capability that the model does not have, the router returns `409`. If message
+history matches more than one conversation, it returns `409` rather than
+choosing a model that could switch the conversation. Start a new chat or use
+the conversation header to disambiguate. Start a new conversation ID to select
+again. The router keeps up to 10,000 conversations in memory and forgets them
+at restart.
+
+If a server sends a model with the ID `auto`, auto routing returns `409`.
 
 ## Client authentication
 
@@ -245,6 +324,7 @@ client IP, model, server name, status, outcome, duration and body sizes.
 | `llm_router_models` | Gauge | none |
 | `llm_router_model_conflicts` | Gauge | none |
 | `llm_router_discovery_last_update_timestamp_seconds` | Gauge | none |
+| `llm_router_auto_routing_duration_seconds` | Histogram | `result` |
 
 Labels:
 
@@ -256,7 +336,9 @@ Labels:
 - `code`: the HTTP status code that the client gets.
 - `outcome`: `completed`, `upstream_error`, `invalid_request`,
   `unknown_model`, `conflict`, `endpoint_unavailable`, `canceled` or `aborted`.
-- `result`: `success` or `error`.
+  Auto routing adds `auto_unavailable` and `auto_incompatible`.
+- `result`: `success` or `error`. For auto routing: `selected`, `single_candidate`,
+  `fallback`, `pinned`, or an error result such as `selector_failed` or `no_candidate`.
 
 To join router metrics with
 [vLLM Fleet Dashboard](https://github.com/awlx/vllm-dashboard) metrics, use

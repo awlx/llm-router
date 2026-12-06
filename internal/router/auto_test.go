@@ -1,0 +1,319 @@
+package router
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/awlx/llm-router/internal/config"
+)
+
+const autoTestChat = `{"model":"auto","messages":[{"role":"user","content":"review this"}],"stream":true}`
+
+type autoFixture struct {
+	router     *Router
+	fastDown   *atomic.Bool
+	gateModels *atomic.Value
+}
+
+func newAutoFixture(t *testing.T, selector http.HandlerFunc) autoFixture {
+	t.Helper()
+	gateModels := &atomic.Value{}
+	gateModels.Store(`{"data":[{"id":"selector"}]}`)
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gate-key" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = io.WriteString(w, gateModels.Load().(string))
+		case "/v1/chat/completions":
+			selector(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(gate.Close)
+	fast, fastDown := flakyEchoServer(t, "fast")
+	strong := modelServer(t, "strong")
+	t.Cleanup(strong.Close)
+	cfg := config.Default()
+	cfg.Endpoints = []config.EndpointConfig{{Name: "gate", URL: gate.URL, APIKey: "gate-key"}, {Name: "fast", URL: fast.URL}, {Name: "strong", URL: strong.URL}}
+	cfg.AutoRouting = &config.AutoRouting{
+		SelectorModel: "selector", SelectorTimeoutMS: 500, FallbackModel: "strong",
+		Candidates: map[string]string{"fast": "Routine tasks", "strong": "Complex work"},
+	}
+	cfg.ModelMetadata = map[string]map[string]json.RawMessage{
+		"fast": {"max_model_len": json.RawMessage(`1025`)},
+		"strong": {
+			"context_length":       json.RawMessage(`2049`),
+			"architecture":         json.RawMessage(`{"input_modalities":["text","image"]}`),
+			"supported_parameters": json.RawMessage(`["tools","response_format"]`),
+		},
+	}
+	router, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.Discover()
+	return autoFixture{router: router, fastDown: fastDown, gateModels: gateModels}
+}
+
+// flakyEchoServer serves one model and echoes chat requests until it is marked down.
+func flakyEchoServer(t *testing.T, id string) (*httptest.Server, *atomic.Bool) {
+	t.Helper()
+	down := &atomic.Bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": id}}})
+		case "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			if r.Header.Get(conversationHeader) != "" {
+				http.Error(w, "conversation header forwarded", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, down
+}
+
+func autoRequest(router http.Handler, id, auth, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	if id != "" {
+		request.Header.Set(conversationHeader, id)
+	}
+	if auth != "" {
+		request.Header.Set("Authorization", auth)
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	return response
+}
+
+func selectorReply(calls *atomic.Int32, choice string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+choice+`"}}]}`)
+	}
+}
+
+func TestAutoSelectsOnceAndPinsEndpoint(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		for _, want := range []string{`"model":"selector"`, "1: Routine tasks", "2: Complex work", "review this", `"stream":false`} {
+			if !strings.Contains(string(body), want) {
+				t.Errorf("selector request missing %q: %s", want, body)
+			}
+		}
+		if r.Header.Get(conversationHeader) != "" {
+			t.Error("selector received the conversation header")
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"1"}}]}`)
+	})
+	router := fixture.router
+	id := "946bd366-f970-47d5-9c85-d221addf4a40"
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- autoRequest(router, id, "Bearer test", autoTestChat) }()
+	}
+	var want map[string]any
+	if err := json.Unmarshal([]byte(strings.Replace(autoTestChat, `"auto"`, `"fast"`, 1)), &want); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		response := <-results
+		var got map[string]any
+		if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" ||
+			json.Unmarshal(response.Body.Bytes(), &got) != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("status=%d headers=%v body=%s", response.Code, response.Header(), response.Body)
+		}
+	}
+	toolChat := strings.Replace(autoTestChat, `"stream":true`, `"tools":[{"type":"function","function":{"name":"lookup"}}]`, 1)
+	if response := autoRequest(router, id, "Bearer test", toolChat); response.Code != http.StatusConflict || decodeAPIError(t, response).Code != "auto_incompatible" {
+		t.Fatalf("incompatible pinned request: %d %s", response.Code, response.Body)
+	}
+	if response := autoRequest(router, id, "Bearer another-test", toolChat); response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "strong" {
+		t.Fatalf("compatible candidate for another caller: %d %s", response.Code, response.Body)
+	}
+	// The same model on another endpoint must not move an existing pin.
+	router.mu.Lock()
+	models := router.snapshot.models
+	router.snapshot.models = map[string]*endpoint{"fast": models["strong"], "strong": models["strong"], "selector": models["selector"]}
+	router.mu.Unlock()
+	if response := autoRequest(router, id, "Bearer test", autoTestChat); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("moved pinned model: %d %s", response.Code, response.Body)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("selector calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestAutoRejectsInvalidSelectionAndUsesConfiguredFallback(t *testing.T) {
+	var calls atomic.Int32
+	router := newAutoFixture(t, selectorReply(&calls, "3")).router
+	if response := autoRequest(router, "invalid id", "", autoTestChat); response.Code != http.StatusBadRequest || decodeAPIError(t, response).Code != "invalid_conversation_id" {
+		t.Fatalf("invalid conversation ID: %d %s", response.Code, response.Body)
+	}
+	id := "596bd366-f970-47d5-9c85-d221addf4a40"
+	oversized := strings.Replace(autoTestChat, `"stream":true`, `"max_completion_tokens":2049`, 1)
+	if response := autoRequest(router, id, "", oversized); response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("no eligible model: %d %s", response.Code, response.Body)
+	}
+	for range 2 {
+		if response := autoRequest(router, id, "", autoTestChat); response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "strong" {
+			t.Fatalf("fallback: %d %s", response.Code, response.Body)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("selector calls = %d, want 1", calls.Load())
+	}
+	metrics := scrapeRouterMetrics(t, router)
+	for _, want := range []string{
+		`llm_router_auto_routing_duration_seconds_count{result="fallback"} 1`,
+		`llm_router_auto_routing_duration_seconds_count{result="pinned"} 1`,
+		`llm_router_requests_total{code="200",endpoint="strong",model="strong",outcome="completed",route="/v1/chat/completions"} 2`,
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Errorf("metrics do not contain %s", want)
+		}
+	}
+}
+
+func TestAutoPinsCopilotConversationByMessageHistory(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		choice := "1"
+		if calls.Add(1) == 2 {
+			choice = "2"
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+choice+`"}}]}`)
+	})
+	router := fixture.router
+	first := `{"model":"auto","messages":[{"role":"system","content":"client system prompt"},{"role":"user","content":"first chat question"}]}`
+	response := autoRequest(router, "", "", first)
+	if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
+		t.Fatalf("first turn: %d %s", response.Code, response.Body)
+	}
+
+	followup := `{"model":"auto","messages":[{"role":"system","content":"updated client system prompt"},{"role":"user","content":"first chat question"},{"role":"assistant","content":"answer from fast"},{"role":"user","content":"follow up"}]}`
+	response = autoRequest(router, "", "", followup)
+	if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
+		t.Fatalf("same conversation switched models: %d %s", response.Code, response.Body)
+	}
+
+	newChat := `{"model":"auto","messages":[{"role":"system","content":"updated client system prompt"},{"role":"user","content":"a different first question"}]}`
+	response = autoRequest(router, "", "", newChat)
+	if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "strong" {
+		t.Fatalf("new conversation did not select independently: %d %s", response.Code, response.Body)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("selector calls = %d, want one per conversation", calls.Load())
+	}
+}
+
+func TestAutoRejectsAmbiguousCopilotHistory(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		choice := "1"
+		if calls.Add(1) == 2 {
+			choice = "2"
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+choice+`"}}]}`)
+	})
+	router := fixture.router
+	first := `{"model":"auto","messages":[{"role":"user","content":"same first question"}]}`
+	for i, model := range []string{"fast", "strong"} {
+		response := autoRequest(router, "", "", first)
+		if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != model {
+			t.Fatalf("conversation %d: %d %s", i+1, response.Code, response.Body)
+		}
+	}
+
+	ambiguous := `{"model":"auto","messages":[{"role":"user","content":"same first question"},{"role":"assistant","content":"same reply"},{"role":"user","content":"follow up"}]}`
+	response := autoRequest(router, "", "", ambiguous)
+	if response.Code != http.StatusConflict || decodeAPIError(t, response).Code != "auto_ambiguous" {
+		t.Fatalf("ambiguous history: %d %s", response.Code, response.Body)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("ambiguous history called selector: calls=%d", calls.Load())
+	}
+}
+
+func TestAutoPinWaitsForEndpointInGracePeriod(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, selectorReply(&calls, "1"))
+	router := fixture.router
+	id := "a46bd366-f970-47d5-9c85-d221addf4a40"
+	if response := autoRequest(router, id, "", autoTestChat); response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
+		t.Fatalf("first turn: %d %s", response.Code, response.Body)
+	}
+	fixture.fastDown.Store(true)
+	router.Discover()
+	response := autoRequest(router, id, "", autoTestChat)
+	if response.Code != http.StatusServiceUnavailable || decodeAPIError(t, response).Code != "model_unavailable" || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("pinned endpoint in grace: %d %v %s", response.Code, response.Header(), response.Body)
+	}
+	fixture.fastDown.Store(false)
+	router.Discover()
+	if response := autoRequest(router, id, "", autoTestChat); response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
+		t.Fatalf("after recovery: %d %s", response.Code, response.Body)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("selector calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestAutoKeepsExactRoutesAndListsVirtualModel(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, selectorReply(&calls, "1"))
+	router := fixture.router
+	body := `{"model":"fast","messages":[{"role":"user","content":"hi"}]}`
+	response := autoRequest(router, "", "", body)
+	if response.Code != http.StatusOK || response.Body.String() != body || response.Header().Get(selectedHeader) != "" {
+		t.Fatalf("exact route changed: %d %v %s", response.Code, response.Header(), response.Body)
+	}
+	completions := httptest.NewRecorder()
+	router.ServeHTTP(completions, httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(`{"model":"auto","prompt":"hi"}`)))
+	if completions.Code != http.StatusNotFound {
+		t.Fatalf("auto outside chat completions: %d %s", completions.Code, completions.Body)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("selector calls = %d, want 0", calls.Load())
+	}
+	for _, path := range []string{"/v1/models", "/v1/models/auto"} {
+		listed := httptest.NewRecorder()
+		router.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, path, nil))
+		if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"auto"`) {
+			t.Fatalf("%s: %d %s", path, listed.Code, listed.Body)
+		}
+	}
+
+	// An endpoint that advertises the reserved ID disables the virtual model instead of shadowing it.
+	fixture.gateModels.Store(`{"data":[{"id":"selector"},{"id":"auto","owned_by":"upstream"}]}`)
+	router.Discover()
+	if response := autoRequest(router, "b46bd366-f970-47d5-9c85-d221addf4a40", "", autoTestChat); response.Code != http.StatusConflict {
+		t.Fatalf("reserved ID conflict: %d %s", response.Code, response.Body)
+	}
+	listed := httptest.NewRecorder()
+	router.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if strings.Count(listed.Body.String(), `"id":"auto"`) != 1 || strings.Contains(listed.Body.String(), `"owned_by":"llm-router"`) {
+		t.Fatalf("models list: %s", listed.Body)
+	}
+}

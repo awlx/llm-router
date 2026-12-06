@@ -26,6 +26,7 @@ type routerMetrics struct {
 	inflight          *prometheus.GaugeVec
 	discoveries       *prometheus.CounterVec
 	discoveryDuration *prometheus.HistogramVec
+	autoDuration      *prometheus.HistogramVec
 }
 
 func newRouterMetrics(owner *Router) *routerMetrics {
@@ -43,9 +44,13 @@ func newRouterMetrics(owner *Router) *routerMetrics {
 		inflight:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "llm_router_requests_in_flight", Help: "Inference requests currently proxied, including open response streams."}, []string{"endpoint", "model"}),
 		discoveries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_discovery_requests_total", Help: "Endpoint discovery attempts by success or error."}, []string{"endpoint", "result"}),
 		discoveryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_discovery_duration_seconds", Help: "Endpoint model discovery duration.", Buckets: prometheus.DefBuckets}, []string{"endpoint"}),
+		autoDuration:      prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_auto_routing_duration_seconds", Help: "Auto routing decisions and their latency before proxying, by result.", Buckets: prometheus.DefBuckets}, []string{"result"}),
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(result.requests, result.duration, result.headers, result.firstByte, result.responseBytes, result.requestBytes, result.requestSize, result.responseSize, result.inflight, result.discoveries, result.discoveryDuration, &discoveryCollector{owner: owner})
+	if owner.auto != nil {
+		registry.MustRegister(result.autoDuration)
+	}
 	result.handler = promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 	return result
 }

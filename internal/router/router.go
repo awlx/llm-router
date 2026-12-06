@@ -58,6 +58,8 @@ type Router struct {
 	// discoveryMu serializes discovery cycles and protects lastSeen.
 	discoveryMu sync.Mutex
 	lastSeen    map[string]seenModels
+	// auto is nil when auto routing is disabled.
+	auto *autoRouter
 }
 
 func newEndpoint(config config.EndpointConfig, responseHeaderTimeout time.Duration) (*endpoint, error) {
@@ -113,6 +115,9 @@ func New(cfg config.Config) (*Router, error) {
 		for _, origin := range cfg.CORSAllowedOrigins {
 			result.corsOrigins[origin] = true
 		}
+	}
+	if cfg.AutoRouting != nil {
+		result.auto = newAutoRouter(cfg.AutoRouting)
 	}
 	result.metrics = newRouterMetrics(result)
 	return result, nil

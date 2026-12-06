@@ -45,6 +45,46 @@ type Config struct {
 	ModelMetadata map[string]map[string]json.RawMessage `json:"model_metadata"`
 	// Browser origins allowed by CORS, or "*". Empty disables CORS. LLM_ROUTER_CORS_ORIGINS overrides it.
 	CORSAllowedOrigins []string `json:"cors_allowed_origins"`
+	// AutoRouting enables the virtual model "auto". Nil disables it.
+	AutoRouting *AutoRouting `json:"auto_routing,omitempty"`
+}
+
+// AutoModel is the model ID that requests auto routing.
+const AutoModel = "auto"
+
+// AutoRouting configures how the router selects a model for model "auto".
+// Model capabilities come from the /v1/models entries, including model_metadata.
+type AutoRouting struct {
+	// SelectorModel is the discovered model that selects a candidate.
+	SelectorModel string `json:"selector_model"`
+	// SelectorTimeoutMS limits the selector call. The default is 1000.
+	SelectorTimeoutMS int `json:"selector_timeout_ms,omitempty"`
+	// FallbackModel is used when the selector fails, if it is eligible. Empty disables the fallback.
+	FallbackModel string `json:"fallback_model,omitempty"`
+	// Candidates maps each selectable model ID to a short description of the tasks it suits.
+	Candidates map[string]string `json:"candidates"`
+}
+
+func (c *AutoRouting) validate() error {
+	if c == nil {
+		return nil
+	}
+	if c.SelectorTimeoutMS == 0 {
+		c.SelectorTimeoutMS = 1000
+	}
+	if strings.TrimSpace(c.SelectorModel) == "" || c.SelectorModel == AutoModel ||
+		c.SelectorTimeoutMS < 1 || c.SelectorTimeoutMS > 10000 || len(c.Candidates) < 1 || len(c.Candidates) > 16 {
+		return errors.New("auto_routing: set selector_model, selector_timeout_ms from 1 to 10000, and 1 to 16 candidates")
+	}
+	for model, description := range c.Candidates {
+		if strings.TrimSpace(model) == "" || model == AutoModel || strings.TrimSpace(description) == "" || len(description) > 512 {
+			return fmt.Errorf("auto_routing: invalid candidate %q", model)
+		}
+	}
+	if _, ok := c.Candidates[c.FallbackModel]; c.FallbackModel != "" && !ok {
+		return errors.New("auto_routing: fallback_model must be a candidate")
+	}
+	return nil
 }
 
 // Default returns the configuration defaults.
@@ -114,6 +154,9 @@ func Load(path string) (Config, error) {
 		if _, ok := fields["id"]; ok {
 			return Config{}, fmt.Errorf("model_metadata for %q must not override id", model)
 		}
+	}
+	if err := config.AutoRouting.validate(); err != nil {
+		return Config{}, err
 	}
 	if value, ok := os.LookupEnv("LLM_ROUTER_CORS_ORIGINS"); ok {
 		config.CORSAllowedOrigins = nil
