@@ -133,6 +133,12 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Install APT archive tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils
+          command -v apt-ftparchive
+
       - name: Import GPG signing key
         env:
           GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
