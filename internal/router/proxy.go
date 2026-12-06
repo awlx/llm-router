@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+
+	"github.com/awlx/llm-router/internal/config"
 )
 
 type requestIdentity struct {
@@ -16,17 +18,17 @@ type requestIdentity struct {
 
 var errBodyTooLarge = errors.New("request body is too large")
 
-func readModel(request *http.Request, maxBytes int64) (string, error) {
+func readModel(request *http.Request, maxBytes int64) (string, []byte, error) {
 	if request.Body == nil {
-		return "", errors.New("request body is required")
+		return "", nil, errors.New("request body is required")
 	}
 	body, err := io.ReadAll(io.LimitReader(request.Body, maxBytes+1))
 	request.Body.Close()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if int64(len(body)) > maxBytes {
-		return "", errBodyTooLarge
+		return "", nil, errBodyTooLarge
 	}
 	request.Body = io.NopCloser(bytes.NewReader(body))
 	request.ContentLength = int64(len(body))
@@ -34,15 +36,15 @@ func readModel(request *http.Request, maxBytes int64) (string, error) {
 	request.Header.Del("Transfer-Encoding")
 	var identity requestIdentity
 	if err := json.Unmarshal(body, &identity); err != nil || identity.Model == "" {
-		return "", errors.New("valid JSON model field is required")
+		return "", nil, errors.New("valid JSON model field is required")
 	}
-	return identity.Model, nil
+	return identity.Model, body, nil
 }
 
 func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
 	writer, observation := r.observe(writer, request)
 	defer observation.finish(request)
-	model, err := readModel(request, r.config.MaxRequestBytes)
+	model, body, err := readModel(request, r.config.MaxRequestBytes)
 	if errors.Is(err, errBodyTooLarge) {
 		writeError(writer, http.StatusRequestEntityTooLarge, err.Error(), "invalid_request_error", "request_too_large")
 		return
@@ -52,6 +54,13 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	observation.requestedModel = model
+	if r.auto != nil && model == config.AutoModel && request.URL.Path == "/v1/chat/completions" {
+		selected, upstream := r.routeAuto(writer, request, body, observation)
+		if upstream != nil {
+			r.forward(writer, request, upstream, selected, observation)
+		}
+		return
+	}
 	r.mu.RLock()
 	conflict := append([]string(nil), r.snapshot.conflicts[model]...)
 	upstream := r.snapshot.models[model]
@@ -73,6 +82,10 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusNotFound, fmt.Sprintf("model %q does not exist", model), "invalid_request_error", "model_not_found")
 		return
 	}
+	r.forward(writer, request, upstream, model, observation)
+}
+
+func (r *Router) forward(writer http.ResponseWriter, request *http.Request, upstream *endpoint, model string, observation *requestObservation) {
 	observation.endpoint, observation.model, observation.outcome = upstream.config.Name, model, "completed"
 	inflight := r.metrics.inflight.WithLabelValues(upstream.config.Name, model)
 	inflight.Inc()

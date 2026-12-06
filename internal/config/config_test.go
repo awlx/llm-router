@@ -137,3 +137,30 @@ func TestNormalizeEndpointURL(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigAutoRouting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	load := func(auto string) (Config, error) {
+		t.Helper()
+		config := `{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2"}],"auto_routing":` + auto + `}`
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	config, err := load(`{"selector_model":"small","fallback_model":"big","candidates":{"fast":"Routine tasks","big":"Complex work"}}`)
+	if err != nil || config.AutoRouting.SelectorTimeoutMS != 1000 {
+		t.Fatalf("valid auto_routing: %v %+v", err, config.AutoRouting)
+	}
+	for _, invalid := range []string{
+		`{"selector_model":"small","fallback_model":"other","candidates":{"fast":"Routine tasks"}}`,
+		`{"selector_model":"small","candidates":{"auto":"Loops"}}`,
+		`{"selector_model":"small","candidates":{"fast":" "}}`,
+		`{"selector_model":"small","candidates":{}}`,
+		`{"candidates":{"fast":"Routine tasks"}}`,
+	} {
+		if _, err := load(invalid); err == nil {
+			t.Errorf("expected error for %s", invalid)
+		}
+	}
+}
