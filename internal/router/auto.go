@@ -184,6 +184,7 @@ func newAutoRouter(cfg *config.AutoRouting, maxIdlePerHost int) *autoRouter {
 type autoRequirements struct {
 	images, tools, structured bool
 	continuation              bool
+	compaction                bool
 	outputTokens              int
 	task                      string
 }
@@ -232,6 +233,8 @@ func inspectAutoRequest(body []byte) (autoRequirements, error) {
 	// Walk newest first, but inspect all turns for capabilities. Send only text from user turns.
 	var task []string
 	remaining := selectorTextLimit
+	sawUser := false
+	compactionHint := false
 	for i := len(request.Messages) - 1; i >= 0; i-- {
 		message := request.Messages[i]
 		req.tools = req.tools || message.Role == "tool" || message.Role == "function" ||
@@ -240,6 +243,7 @@ func inspectAutoRequest(body []byte) (autoRequirements, error) {
 			continue
 		}
 		var text string
+		var tailText string
 		if json.Unmarshal(message.Content, &text) != nil {
 			var parts []struct {
 				Type string `json:"type"`
@@ -253,6 +257,10 @@ func inspectAutoRequest(body []byte) (autoRequirements, error) {
 			for _, part := range parts {
 				switch part.Type {
 				case "text":
+					if (message.Role == "system" || message.Role == "developer" || (message.Role == "user" && !sawUser)) &&
+						isCompactionPrompt(part.Text) {
+						compactionHint = true
+					}
 					if message.Role == "user" && budget > 0 {
 						excerpt := truncateText(part.Text, budget)
 						excerpts = append(excerpts, excerpt)
@@ -266,15 +274,68 @@ func inspectAutoRequest(body []byte) (autoRequirements, error) {
 				}
 			}
 			text = strings.Join(excerpts, "\n")
+		} else {
+			tailText = text
 		}
-		if message.Role == "user" && text != "" && remaining > 0 {
-			excerpt := truncateText(text, remaining)
-			task = append(task, excerpt)
-			remaining -= len(excerpt) + 2
+		if tailText != "" && (message.Role == "system" || message.Role == "developer" || (message.Role == "user" && !sawUser)) &&
+			isCompactionPrompt(tailText) {
+			compactionHint = true
+		}
+		if message.Role == "user" {
+			sawUser = true
+			if text != "" && remaining > 0 {
+				excerpt := truncateText(text, remaining)
+				task = append(task, excerpt)
+				remaining -= len(excerpt) + 2
+			}
 		}
 	}
+	req.compaction = compactionHint && !req.tools && !req.images
 	req.task = strings.Join(task, "\n\n")
 	return req, nil
+}
+
+var compactionPhrases = []string{
+	"compact the conversation",
+	"compact this conversation",
+	"compacting the conversation",
+	"compacting this conversation",
+	"conversation compaction",
+	"context compaction",
+	"summarize the conversation",
+	"summarize this conversation",
+	"summarize the above conversation",
+	"summarizing conversations",
+	"summarizing the conversation",
+	"conversation summary",
+	"compaction summary",
+}
+
+func isCompactionPrompt(text string) bool {
+	check := func(s string) bool {
+		lower := strings.ToLower(s)
+		for _, phrase := range compactionPhrases {
+			if strings.Contains(lower, phrase) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(text) <= selectorTextLimit*2 {
+		return check(text)
+	}
+	return check(truncateText(text, selectorTextLimit)) || check(tailTextSlice(text, selectorTextLimit))
+}
+
+func tailTextSlice(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	start := len(text) - limit
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	return text[start:]
 }
 
 func isSet(raw json.RawMessage) bool {
@@ -312,6 +373,7 @@ func autoNameFree(snapshot registrySnapshot) bool {
 func (a *autoRouter) selectCandidate(ctx context.Context, snapshot registrySnapshot, req autoRequirements, caller principal) (autoCandidate, string, *autoError) {
 	var eligible []autoCandidate
 	var fallback autoCandidate
+	var compaction autoCandidate
 	for _, model := range a.models {
 		if !caller.allowsModel(model) {
 			continue
@@ -322,6 +384,9 @@ func (a *autoRouter) selectCandidate(ctx context.Context, snapshot registrySnaps
 			if model == a.config.FallbackModel {
 				fallback = candidate
 			}
+			if model == a.config.CompactionModel {
+				compaction = candidate
+			}
 		}
 	}
 	switch len(eligible) {
@@ -329,6 +394,9 @@ func (a *autoRouter) selectCandidate(ctx context.Context, snapshot registrySnaps
 		return autoCandidate{}, "no_candidate", &autoError{http.StatusUnprocessableEntity, "auto_unavailable", "invalid_request_error", "auto_no_candidate", "no available auto routing model meets the requirements of this request"}
 	case 1:
 		return eligible[0], "single_candidate", nil
+	}
+	if req.compaction && compaction.upstream != nil {
+		return compaction, "compaction", nil
 	}
 	if selector := snapshot.models[a.config.SelectorModel]; selector != nil {
 		if candidate, ok := a.askSelector(ctx, selector, req.task, eligible); ok {

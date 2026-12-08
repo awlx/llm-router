@@ -169,6 +169,7 @@ Example `config.json`. Replace the URLs and model IDs with your own.
   "auto_routing": {
     "selector_model": "small-model",
     "fallback_model": "strong-model",
+    "compaction_model": "fast-model",
     "candidates": {
       "fast-model": "Summaries, extraction and routine code edits with a clear result.",
       "strong-model": "Unclear problems, changes across components and tasks with trade-offs."
@@ -182,6 +183,7 @@ Example `config.json`. Replace the URLs and model IDs with your own.
 | `selector_model` | | Discovered model ID that selects a candidate. It must support non-streaming chat completions. |
 | `selector_timeout_ms` | `1000` | Time limit for the selector call. |
 | `fallback_model` | | Candidate to use if the selector fails. Empty: the request fails. |
+| `compaction_model` | | Optional candidate for unpinned standalone conversation-compaction requests. Empty: use normal selection. |
 | `candidates` | | Model IDs and a short description of the tasks for each model. |
 
 The router reads the capabilities of each candidate from its entry in

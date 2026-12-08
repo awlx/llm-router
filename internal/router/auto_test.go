@@ -517,3 +517,64 @@ func TestAutoKeepsExactRoutesAndListsVirtualModel(t *testing.T) {
 		t.Fatalf("models list: %s", listed.Body)
 	}
 }
+
+func TestAutoRoutingCompactionModel(t *testing.T) {
+	var selectorCalls atomic.Int32
+	fixture := newAutoFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		selectorCalls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]string{"content": "2"}}}})
+	})
+	fixture.router.auto.config.CompactionModel = "fast"
+
+	// 1. Standalone compaction via system prompt bypasses selector and routes to compaction_model.
+	sysBody := `{"model":"auto","messages":[{"role":"system","content":"You are summarizing conversations for context compaction."},{"role":"user","content":"` + strings.Repeat("complex debugging trace ", 400) + `"}]}`
+	res := autoRequest(fixture.router, "c1111111-1111-1111-1111-111111111111", "", sysBody)
+	if res.Code != http.StatusOK || res.Header().Get(selectedHeader) != "fast" {
+		t.Fatalf("system compaction: status=%d selected=%q body=%s", res.Code, res.Header().Get(selectedHeader), res.Body)
+	}
+	if selectorCalls.Load() != 0 {
+		t.Fatalf("selectorCalls = %d, want 0", selectorCalls.Load())
+	}
+
+	// 2. Compaction instruction at the tail of a >8 KiB user prompt is still detected.
+	tailBody := `{"model":"auto","messages":[{"role":"user","content":"` + strings.Repeat("a", 9000) + `\n\nSummarize the conversation above into a concise handoff."}]}`
+	res = autoRequest(fixture.router, "c2222222-2222-2222-2222-222222222222", "", tailBody)
+	if res.Code != http.StatusOK || res.Header().Get(selectedHeader) != "fast" || selectorCalls.Load() != 0 {
+		t.Fatalf("tail compaction: status=%d selected=%q calls=%d", res.Code, res.Header().Get(selectedHeader), selectorCalls.Load())
+	}
+
+	// 3. Responses API instructions compaction also routes to compaction_model.
+	respReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"auto","instructions":"Produce a conversation summary for context compaction.","input":"long transcript"}`))
+	respReq.Header.Set(conversationHeader, "c3333333-3333-3333-3333-333333333333")
+	respRec := httptest.NewRecorder()
+	fixture.router.ServeHTTP(respRec, respReq)
+	if respRec.Code != http.StatusOK || respRec.Header().Get(selectedHeader) != "fast" || selectorCalls.Load() != 0 {
+		t.Fatalf("responses compaction: status=%d selected=%q calls=%d", respRec.Code, respRec.Header().Get(selectedHeader), selectorCalls.Load())
+	}
+
+	// 4. Warm in-place compaction on an already-pinned strong conversation stays pinned to strong.
+	convID := "c4444444-4444-4444-4444-444444444444"
+	res = autoRequest(fixture.router, convID, "", `{"model":"auto","messages":[{"role":"user","content":"debug race condition"}]}`)
+	if res.Code != http.StatusOK || res.Header().Get(selectedHeader) != "strong" || selectorCalls.Load() != 1 {
+		t.Fatalf("initial strong pin: status=%d selected=%q calls=%d", res.Code, res.Header().Get(selectedHeader), selectorCalls.Load())
+	}
+	res = autoRequest(fixture.router, convID, "", `{"model":"auto","messages":[{"role":"user","content":"debug race condition"},{"role":"assistant","content":"found it"},{"role":"user","content":"Summarize this conversation."}]}`)
+	if res.Code != http.StatusOK || res.Header().Get(selectedHeader) != "strong" || selectorCalls.Load() != 1 {
+		t.Fatalf("warm pinned compaction switched model: status=%d selected=%q calls=%d", res.Code, res.Header().Get(selectedHeader), selectorCalls.Load())
+	}
+
+	// 5. Compaction prompt with tools does not bypass to a non-tool compaction_model.
+	toolBody := `{"model":"auto","tools":[{"type":"function","function":{"name":"f"}}],"messages":[{"role":"system","content":"Summarize this conversation."},{"role":"user","content":"go"}]}`
+	res = autoRequest(fixture.router, "c5555555-5555-5555-5555-555555555555", "", toolBody)
+	if res.Code != http.StatusOK || res.Header().Get(selectedHeader) != "strong" {
+		t.Fatalf("tool compaction: status=%d selected=%q", res.Code, res.Header().Get(selectedHeader))
+	}
+
+	// 6. If compaction_model is down, selection falls back normally to the remaining candidate.
+	fixture.fastDown.Store(true)
+	fixture.router.Discover()
+	res = autoRequest(fixture.router, "c6666666-6666-6666-6666-666666666666", "", sysBody)
+	if res.Code != http.StatusOK || res.Header().Get(selectedHeader) != "strong" {
+		t.Fatalf("compaction fallback when fast is down: status=%d selected=%q", res.Code, res.Header().Get(selectedHeader))
+	}
+}

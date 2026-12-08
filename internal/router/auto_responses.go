@@ -9,6 +9,7 @@ import (
 func inspectAutoResponses(body []byte) (autoRequirements, autoHistory, error) {
 	var request struct {
 		Input              json.RawMessage   `json:"input"`
+		Instructions       string            `json:"instructions"`
 		Tools              []json.RawMessage `json:"tools"`
 		ToolChoice         json.RawMessage   `json:"tool_choice"`
 		ParallelToolCalls  *bool             `json:"parallel_tool_calls"`
@@ -91,6 +92,9 @@ func inspectAutoResponses(body []byte) (autoRequirements, autoHistory, error) {
 		return autoRequirements{}, autoHistory{}, err
 	}
 	requirements.continuation = continuation
+	if isCompactionPrompt(request.Instructions) && !requirements.tools && !requirements.images {
+		requirements.compaction = true
+	}
 	requirements.structured = request.Text != nil && request.Text.Format != nil && request.Text.Format.Type != "text"
 	history, err := hashAutoHistory(input, false)
 	if len(input) == 0 && continuation {
