@@ -24,7 +24,7 @@ func modelServer(t *testing.T, id string) *httptest.Server {
 		switch request.URL.Path {
 		case "/v1/models":
 			_ = json.NewEncoder(writer).Encode(map[string]any{"object": "list", "data": []map[string]any{{"id": id, "object": "model"}}})
-		case "/v1/chat/completions":
+		case "/v1/chat/completions", "/v1/responses":
 			body, _ := io.ReadAll(request.Body)
 			writer.Header().Set("Content-Type", "application/json")
 			_, _ = writer.Write(body)
