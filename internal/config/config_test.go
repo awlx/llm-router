@@ -186,3 +186,22 @@ func TestLoadConfigPoolAndPrefixOptions(t *testing.T) {
 		t.Fatal("expected error for max_idle_conns_per_host=0")
 	}
 }
+
+func TestLoadConfigAutoCompactionModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	load := func(auto string) (Config, error) {
+		t.Helper()
+		raw := `{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2"}],"auto_routing":` + auto + `}`
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	cfg, err := load(`{"selector_model":"sel","fallback_model":"strong","compaction_model":"fast","candidates":{"fast":"Quick","strong":"Deep"}}`)
+	if err != nil || cfg.AutoRouting.CompactionModel != "fast" {
+		t.Fatalf("cfg=%+v err=%v", cfg.AutoRouting, err)
+	}
+	if _, err := load(`{"selector_model":"sel","compaction_model":"missing","candidates":{"fast":"Quick"}}`); err == nil {
+		t.Fatal("expected error for compaction_model outside candidates")
+	}
+}

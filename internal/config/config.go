@@ -73,6 +73,8 @@ type AutoRouting struct {
 	SelectorTimeoutMS int `json:"selector_timeout_ms,omitempty"`
 	// FallbackModel is used when the selector fails, if it is eligible. Empty disables the fallback.
 	FallbackModel string `json:"fallback_model,omitempty"`
+	// CompactionModel is used for unpinned standalone compaction or conversation-summary requests, if eligible.
+	CompactionModel string `json:"compaction_model,omitempty"`
 	// Candidates maps each selectable model ID to a short description of the tasks it suits.
 	Candidates map[string]string `json:"candidates"`
 }
@@ -95,6 +97,9 @@ func (c *AutoRouting) validate() error {
 	}
 	if _, ok := c.Candidates[c.FallbackModel]; c.FallbackModel != "" && !ok {
 		return errors.New("auto_routing: fallback_model must be a candidate")
+	}
+	if _, ok := c.Candidates[c.CompactionModel]; c.CompactionModel != "" && !ok {
+		return errors.New("auto_routing: compaction_model must be a candidate")
 	}
 	return nil
 }
