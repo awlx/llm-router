@@ -163,7 +163,7 @@ type autoError struct {
 	message                  string
 }
 
-func newAutoRouter(cfg *config.AutoRouting) *autoRouter {
+func newAutoRouter(cfg *config.AutoRouting, maxIdlePerHost int) *autoRouter {
 	models := make([]string, 0, len(cfg.Candidates))
 	for model := range cfg.Candidates {
 		models = append(models, model)
@@ -174,7 +174,7 @@ func newAutoRouter(cfg *config.AutoRouting) *autoRouter {
 		models: models,
 		pins:   make(map[pinKey]*pin),
 		client: &http.Client{
-			Transport:     &http.Transport{IdleConnTimeout: 30 * time.Second},
+			Transport:     newPooledTransport(maxIdlePerHost, 0, 30*time.Second),
 			Timeout:       time.Duration(cfg.SelectorTimeoutMS) * time.Millisecond,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -475,14 +475,14 @@ func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequiremen
 }
 
 // routeAuto selects or reuses the pinned model and rewrites the model field. It returns nil after it writes an error.
-func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, body []byte, observation *requestObservation, caller principal) (string, *endpoint) {
+func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, body []byte, observation *requestObservation, caller principal) (string, *endpoint, []byte) {
 	started := time.Now()
 	result := "invalid"
 	defer func() { r.metrics.autoDuration.WithLabelValues(result).Observe(time.Since(started).Seconds()) }()
-	fail := func(status int, outcome, errorType, code, message string) (string, *endpoint) {
+	fail := func(status int, outcome, errorType, code, message string) (string, *endpoint, []byte) {
 		observation.outcome = outcome
 		writeError(writer, status, message, errorType, code)
-		return "", nil
+		return "", nil, nil
 	}
 
 	if !autoNameFree(r.currentSnapshot()) {
@@ -526,10 +526,7 @@ func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, bo
 		return fail(http.StatusBadRequest, "invalid_request", "invalid_request_error", "invalid_conversation_id",
 			"stateful auto routing requires "+conversationHeader+"; otherwise send full input history without previous_response_id or conversation")
 	}
-	authScope := request.Header.Get("Authorization")
-	if caller.kind == principalGuest && caller.guest != nil {
-		authScope = "guest:" + caller.guest.name
-	}
+	authScope := callerAuthScope(request, caller)
 	key := pinKey{auth: sha256.Sum256([]byte(authScope))}
 	useHistory := len(ids) == 0
 	if !useHistory {
@@ -560,8 +557,15 @@ func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, bo
 		result = "pinned_incompatible"
 		return fail(http.StatusConflict, "auto_incompatible", "invalid_request_error", "auto_incompatible", "the pinned model does not meet the requirements of this request; send a new conversation ID to select again")
 	}
+	if r.config.CanonicalizeTools {
+		hasTools, changed := canonicalizeToolsInFields(fields, request.URL.Path)
+		if hasTools {
+			r.metrics.toolsCanonicalized.WithLabelValues(candidate.upstream.config.Name, model, strconv.FormatBool(changed)).Inc()
+			observation.toolsCanonicalized = changed
+		}
+	}
 	fields["model"], _ = json.Marshal(model)
-	body, err = json.Marshal(fields)
+	body, err = marshalJSONNoEscapeHTML(fields)
 	if err != nil {
 		result = "invalid"
 		return fail(http.StatusBadRequest, "invalid_request", "invalid_request_error", "invalid_request", "invalid auto routing request")
@@ -570,5 +574,5 @@ func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, bo
 	request.ContentLength = int64(len(body))
 	request.Header.Del(conversationHeader)
 	writer.Header().Set(selectedHeader, model)
-	return model, candidate.upstream
+	return model, candidate.upstream, body
 }

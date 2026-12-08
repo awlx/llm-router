@@ -14,46 +14,56 @@ import (
 )
 
 type routerMetrics struct {
-	handler           http.Handler
-	requests          *prometheus.CounterVec
-	duration          *prometheus.HistogramVec
-	headers           *prometheus.HistogramVec
-	firstByte         *prometheus.HistogramVec
-	responseBytes     *prometheus.CounterVec
-	requestBytes      *prometheus.CounterVec
-	requestSize       *prometheus.HistogramVec
-	responseSize      *prometheus.HistogramVec
-	inflight          *prometheus.GaugeVec
-	discoveries       *prometheus.CounterVec
-	discoveryDuration *prometheus.HistogramVec
-	autoDuration      *prometheus.HistogramVec
-	guestRequests     *prometheus.CounterVec
-	guestInFlight     *prometheus.GaugeVec
+	handler            http.Handler
+	requests           *prometheus.CounterVec
+	duration           *prometheus.HistogramVec
+	headers            *prometheus.HistogramVec
+	firstByte          *prometheus.HistogramVec
+	responseBytes      *prometheus.CounterVec
+	requestBytes       *prometheus.CounterVec
+	requestSize        *prometheus.HistogramVec
+	responseSize       *prometheus.HistogramVec
+	inflight           *prometheus.GaugeVec
+	discoveries        *prometheus.CounterVec
+	discoveryDuration  *prometheus.HistogramVec
+	autoDuration       *prometheus.HistogramVec
+	toolsCanonicalized *prometheus.CounterVec
+	prefixCacheEvents  *prometheus.CounterVec
+	guestRequests      *prometheus.CounterVec
+	guestInFlight      *prometheus.GaugeVec
 }
 
 func newRouterMetrics(owner *Router) *routerMetrics {
 	labels := []string{"endpoint", "model", "route"}
 	sizeBuckets := []float64{128, 512, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 33554432}
 	result := &routerMetrics{
-		requests:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_requests_total", Help: "Finished inference requests, including rejected and aborted requests."}, []string{"endpoint", "model", "route", "code", "outcome"}),
-		duration:          prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_request_duration_seconds", Help: "Inference request duration including the entire response stream, errors and cancellations.", Buckets: []float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600}}, labels),
-		headers:           prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_response_headers_duration_seconds", Help: "Time to first final response headers; not time to first generated token.", Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120}}, labels),
-		firstByte:         prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_time_to_first_byte_seconds", Help: "Time from request start to the first response body byte written to the client, for routed requests with status below 400. For streams, this is close to time to first token.", Buckets: []float64{.025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300}}, []string{"endpoint", "model"}),
-		responseBytes:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_response_bytes_total", Help: "Response body bytes successfully written, excluding HTTP headers."}, labels),
-		requestBytes:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_request_bytes_total", Help: "Request body bytes read, including JSON framing; oversized requests are counted only to the read limit."}, labels),
-		requestSize:       prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_request_size_bytes", Help: "Request body size read, including JSON framing and all chat messages; not token count.", Buckets: sizeBuckets}, labels),
-		responseSize:      prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_response_size_bytes", Help: "Response body size successfully written, including JSON/SSE framing; partial responses count only delivered bytes.", Buckets: sizeBuckets}, labels),
-		inflight:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "llm_router_requests_in_flight", Help: "Inference requests currently proxied, including open response streams."}, []string{"endpoint", "model"}),
-		discoveries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_discovery_requests_total", Help: "Endpoint discovery attempts by success or error."}, []string{"endpoint", "result"}),
-		discoveryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_discovery_duration_seconds", Help: "Endpoint model discovery duration.", Buckets: prometheus.DefBuckets}, []string{"endpoint"}),
-		autoDuration:      prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_auto_routing_duration_seconds", Help: "Auto routing decisions and their latency before proxying, by result.", Buckets: prometheus.DefBuckets}, []string{"result"}),
-		guestRequests:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_guest_requests_total", Help: "Guest API requests by guest name, model, HTTP status code and outcome."}, []string{"guest", "model", "code", "outcome"}),
-		guestInFlight:     prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "llm_router_guest_requests_in_flight", Help: "Inference requests currently in flight for a guest key."}, []string{"guest"}),
+		requests:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_requests_total", Help: "Finished inference requests, including rejected and aborted requests."}, []string{"endpoint", "model", "route", "code", "outcome"}),
+		duration:           prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_request_duration_seconds", Help: "Inference request duration including the entire response stream, errors and cancellations.", Buckets: []float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600}}, labels),
+		headers:            prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_response_headers_duration_seconds", Help: "Time to first final response headers; not time to first generated token.", Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120}}, labels),
+		firstByte:          prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_time_to_first_byte_seconds", Help: "Time from request start to the first response body byte written to the client, for routed requests with status below 400. For streams, this is close to time to first token.", Buckets: []float64{.025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300}}, []string{"endpoint", "model"}),
+		responseBytes:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_response_bytes_total", Help: "Response body bytes successfully written, excluding HTTP headers."}, labels),
+		requestBytes:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_request_bytes_total", Help: "Request body bytes read, including JSON framing; oversized requests are counted only to the read limit."}, labels),
+		requestSize:        prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_request_size_bytes", Help: "Request body size read, including JSON framing and all chat messages; not token count.", Buckets: sizeBuckets}, labels),
+		responseSize:       prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_response_size_bytes", Help: "Response body size successfully written, including JSON/SSE framing; partial responses count only delivered bytes.", Buckets: sizeBuckets}, labels),
+		inflight:           prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "llm_router_requests_in_flight", Help: "Inference requests currently proxied, including open response streams."}, []string{"endpoint", "model"}),
+		discoveries:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_discovery_requests_total", Help: "Endpoint discovery attempts by success or error."}, []string{"endpoint", "result"}),
+		discoveryDuration:  prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_discovery_duration_seconds", Help: "Endpoint model discovery duration.", Buckets: prometheus.DefBuckets}, []string{"endpoint"}),
+		autoDuration:       prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_auto_routing_duration_seconds", Help: "Auto routing decisions and their latency before proxying, by result.", Buckets: prometheus.DefBuckets}, []string{"result"}),
+		toolsCanonicalized: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_tools_canonicalized_total", Help: "Requests with tool definitions checked for canonicalization, by whether the payload changed."}, []string{"endpoint", "model", "changed"}),
+		prefixCacheEvents:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_prefix_cache_events_total", Help: "Per-conversation prompt prefix stability events (new, hit, or miss reason)."}, []string{"endpoint", "model", "status"}),
+		guestRequests:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_guest_requests_total", Help: "Guest API requests by guest name, model, HTTP status code and outcome."}, []string{"guest", "model", "code", "outcome"}),
+		guestInFlight:      prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "llm_router_guest_requests_in_flight", Help: "Inference requests currently in flight for a guest key."}, []string{"guest"}),
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(result.requests, result.duration, result.headers, result.firstByte, result.responseBytes, result.requestBytes, result.requestSize, result.responseSize, result.inflight, result.discoveries, result.discoveryDuration, &discoveryCollector{owner: owner})
 	if owner.auto != nil {
 		registry.MustRegister(result.autoDuration)
+	}
+	if owner.config.CanonicalizeTools {
+		registry.MustRegister(result.toolsCanonicalized)
+	}
+	if owner.prefix != nil {
+		registry.MustRegister(result.prefixCacheEvents)
 	}
 	if owner.guests != nil {
 		registry.MustRegister(result.guestRequests, result.guestInFlight, &guestCollector{owner: owner})
@@ -69,12 +79,14 @@ type requestObservation struct {
 	started                         time.Time
 	endpoint, model, route, outcome string
 	// requestedModel is the client's model field, for logs only; metrics use model.
-	requestedModel string
-	guest          string
-	code           int
-	firstByteSeen  bool
-	bytes          int64
-	inputBytes     int64
+	requestedModel     string
+	guest              string
+	prefixStatus       string
+	toolsCanonicalized bool
+	code               int
+	firstByteSeen      bool
+	bytes              int64
+	inputBytes         int64
 }
 
 type observedRequestBody struct {

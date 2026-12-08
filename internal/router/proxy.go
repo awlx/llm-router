@@ -41,6 +41,23 @@ func readModel(request *http.Request, maxBytes int64) (string, []byte, error) {
 	return identity.Model, body, nil
 }
 
+func callerAuthScope(request *http.Request, caller principal) string {
+	if caller.kind == principalGuest && caller.guest != nil {
+		return "guest:" + caller.guest.name
+	}
+	return request.Header.Get("Authorization")
+}
+
+func (r *Router) observePrefix(path, authScope, convID, endpointName, model string, body []byte, observation *requestObservation) {
+	if r.prefix == nil || (path != "/v1/chat/completions" && path != "/v1/responses") {
+		return
+	}
+	if status := r.prefix.observe(path, authScope, convID, endpointName, model, body); status != "" {
+		observation.prefixStatus = status
+		r.metrics.prefixCacheEvents.WithLabelValues(endpointName, model, status).Inc()
+	}
+}
+
 func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller principal) {
 	writer, observation := r.observe(writer, request)
 	observation.guest = caller.guestName()
@@ -80,10 +97,13 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 		writeError(writer, http.StatusForbidden, fmt.Sprintf("model %q is not allowed for this API key", model), "invalid_request_error", "model_not_allowed")
 		return
 	}
+	authScope := callerAuthScope(request, caller)
+	convID := request.Header.Get(conversationHeader)
 	if r.auto != nil && model == config.AutoModel &&
 		(request.URL.Path == "/v1/chat/completions" || request.URL.Path == "/v1/responses") {
-		selected, upstream := r.routeAuto(writer, request, body, observation, caller)
+		selected, upstream, rewritten := r.routeAuto(writer, request, body, observation, caller)
 		if upstream != nil {
+			r.observePrefix(request.URL.Path, authScope, convID, upstream.config.Name, selected, rewritten, observation)
 			r.forward(writer, request, upstream, selected, observation, caller)
 		}
 		return
@@ -109,6 +129,19 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 		writeError(writer, http.StatusNotFound, fmt.Sprintf("model %q does not exist", model), "invalid_request_error", "model_not_found")
 		return
 	}
+	if r.config.CanonicalizeTools {
+		updated, hasTools, changed := canonicalizeToolsBody(body, request.URL.Path)
+		if hasTools {
+			r.metrics.toolsCanonicalized.WithLabelValues(upstream.config.Name, model, strconv.FormatBool(changed)).Inc()
+			if changed {
+				body = updated
+				request.Body = io.NopCloser(bytes.NewReader(body))
+				request.ContentLength = int64(len(body))
+				observation.toolsCanonicalized = true
+			}
+		}
+	}
+	r.observePrefix(request.URL.Path, authScope, convID, upstream.config.Name, model, body, observation)
 	r.forward(writer, request, upstream, model, observation, caller)
 }
 

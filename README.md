@@ -4,7 +4,7 @@ Use one API address for several model servers.
 The router reads each server's model list and sends requests to the matching server.
 
 - Works with vLLM, TensorFold and LM Studio.
-- Keeps model names and request bodies unchanged. Optional [auto routing](#auto-routing) changes only the `model` field.
+- Keeps model names and request bodies unchanged by default. Optional [auto routing](#auto-routing) changes only the `model` field; optional [prefix cache helpers](#prefix-cache-helpers) sort tool schemas.
 - Supports streaming, chat completions, completions, responses and embeddings.
 - Rejects duplicate model IDs instead of choosing a server.
 - Returns errors in the OpenAI error format.
@@ -129,6 +129,9 @@ Run `llm-router -version` to show the installed version.
 | `max_request_bytes` | `33554432` | Maximum request body size. |
 | `shutdown_timeout_seconds` | `30` | Time limit for open requests and streams after `SIGTERM` or `SIGINT`. |
 | `response_header_timeout_seconds` | `600` | Time limit for the response headers of a server. Streams after the headers have no time limit. |
+| `max_idle_conns_per_host` | `32` | Maximum idle keep-alive HTTP connections per upstream server. |
+| `canonicalize_tools` | `false` | Sort `tools` (and legacy `functions`) entries and their JSON object keys to prevent prefix-cache misses. |
+| `prefix_cache_diagnostics` | `false` | Track per-conversation prefix hash drift in metrics and logs without storing prompts. |
 | `endpoints[].name` | | Unique server name. Metrics and logs use this name. |
 | `endpoints[].url` | | Server address. The router removes a trailing `/v1`. |
 | `endpoints[].api_key` | | API key for a server that needs authentication, for example vLLM with `--api-key`. |
@@ -234,6 +237,20 @@ again. The router keeps up to 10,000 conversations in memory and forgets them
 at restart.
 
 If a server sends a model with the ID `auto`, auto routing returns `409`.
+
+## Prefix cache helpers
+
+Both options are off by default and apply to `POST /v1/chat/completions` and
+`POST /v1/responses`.
+
+- `canonicalize_tools: true` sorts `tools` (and legacy `functions` on chat
+  completions) by type and name, and sorts JSON object keys inside each tool
+  definition. It leaves messages and other fields unchanged and preserves
+  numeric literals and unescaped `<`, `>`, and `&` characters.
+- `prefix_cache_diagnostics: true` keeps SHA-256 hashes of the latest 4,096
+  conversations in memory (no prompt text) and classifies each turn as `new`,
+  `hit`, `miss_system_changed`, `miss_tools_changed`, or
+  `miss_history_rewritten` in Prometheus metrics and the request log.
 
 ## Client authentication
 
@@ -403,6 +420,8 @@ client IP, model, server name, status, outcome, duration and body sizes.
 | `llm_router_model_conflicts` | Gauge | none |
 | `llm_router_discovery_last_update_timestamp_seconds` | Gauge | none |
 | `llm_router_auto_routing_duration_seconds` | Histogram | `result` |
+| `llm_router_tools_canonicalized_total` | Counter | `endpoint`, `model`, `changed` |
+| `llm_router_prefix_cache_events_total` | Counter | `endpoint`, `model`, `status` |
 | `llm_router_guest_requests_total` | Counter | `guest`, `model`, `code`, `outcome` |
 | `llm_router_guest_requests_in_flight` | Gauge | `guest` |
 | `llm_router_guests` | Gauge | none |
