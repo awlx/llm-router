@@ -54,7 +54,8 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	observation.requestedModel = model
-	if r.auto != nil && model == config.AutoModel && request.URL.Path == "/v1/chat/completions" {
+	if r.auto != nil && model == config.AutoModel &&
+		(request.URL.Path == "/v1/chat/completions" || request.URL.Path == "/v1/responses") {
 		selected, upstream := r.routeAuto(writer, request, body, observation)
 		if upstream != nil {
 			r.forward(writer, request, upstream, selected, observation)

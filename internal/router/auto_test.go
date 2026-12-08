@@ -77,7 +77,7 @@ func flakyEchoServer(t *testing.T, id string) (*httptest.Server, *atomic.Bool) {
 		switch r.URL.Path {
 		case "/v1/models":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": id}}})
-		case "/v1/chat/completions":
+		case "/v1/chat/completions", "/v1/responses":
 			body, _ := io.ReadAll(r.Body)
 			if r.Header.Get(conversationHeader) != "" {
 				http.Error(w, "conversation header forwarded", http.StatusBadRequest)
@@ -90,6 +90,202 @@ func flakyEchoServer(t *testing.T, id string) (*httptest.Server, *atomic.Bool) {
 	}))
 	t.Cleanup(server.Close)
 	return server, down
+}
+
+func responsesRequest(router http.Handler, id, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	if id != "" {
+		request.Header.Set(conversationHeader, id)
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	return response
+}
+
+func TestAutoResponsesSelectsAndPinsHistory(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if len(payload.Messages) != 2 || payload.Messages[1].Content != "routine lookup" {
+			t.Errorf("selector input: %+v", payload)
+		}
+		choice := "1"
+		if calls.Add(1) > 1 {
+			choice = "2"
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+choice+`"}}]}`)
+	})
+	first := `{"model":"auto","instructions":"private instructions","input":[{"role":"user","content":[{"type":"input_text","text":"routine lookup"}]}],"store":false,"metadata":{"test":"preserve"}}`
+	followup := `{"model":"auto","instructions":"changed instructions","input":[{"role":"user","content":[{"type":"input_text","text":"routine lookup"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"the answer","annotations":[]}]},{"role":"user","content":"follow up"}],"store":false}`
+	for _, body := range []string{first, followup, followup} {
+		response := responsesRequest(fixture.router, "", body)
+		var got, want any
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(strings.Replace(body, `"auto"`, `"fast"`, 1)), &want); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Responses request changed: %d %v %s", response.Code, response.Header(), response.Body)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("selector calls=%d, want 1", calls.Load())
+	}
+	// Identical first turns can be separate chats; a follow-up must not guess between pins.
+	if response := responsesRequest(fixture.router, "", first); response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "strong" {
+		t.Fatalf("independent selection: %d %s", response.Code, response.Body)
+	}
+	response := responsesRequest(fixture.router, "", followup)
+	if response.Code != http.StatusConflict || decodeAPIError(t, response).Code != "auto_ambiguous" {
+		t.Fatalf("ambiguous history: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestAutoResponsesCapabilities(t *testing.T) {
+	tests := []struct {
+		name, fields string
+	}{
+		{"images", `"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,private"}]}]`},
+		{"tools", `"input":"lookup","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]`},
+		{"tool history", `"input":[{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"result"},{"role":"user","content":"summarize"}]`},
+		{"structured output", `"input":"extract","text":{"format":{"type":"json_schema","name":"result","schema":{"type":"object"}}}`},
+		{"output limit", `"input":"lookup","max_output_tokens":1025`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			fixture := newAutoFixture(t, selectorReply(&calls, "1"))
+			body := `{"model":"auto",` + test.fields + `}`
+			response := responsesRequest(fixture.router, "", body)
+			if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "strong" {
+				t.Fatalf("capability filtering: %d %s", response.Code, response.Body)
+			}
+			if calls.Load() != 0 {
+				t.Fatalf("selector called with only one eligible model: %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestAutoResponsesStatefulContinuationRequiresPin(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, selectorReply(&calls, "1"))
+	id := "response-conversation-123"
+	for _, field := range []string{`"previous_response_id":"resp_123"`, `"conversation":"conv_123"`} {
+		body := `{"model":"auto","input":"next",` + field + `}`
+		response := responsesRequest(fixture.router, "", body)
+		if response.Code != http.StatusBadRequest || decodeAPIError(t, response).Code != "invalid_conversation_id" {
+			t.Fatalf("unidentified continuation: %d %s", response.Code, response.Body)
+		}
+		response = responsesRequest(fixture.router, id, body)
+		if response.Code != http.StatusConflict || decodeAPIError(t, response).Code != "auto_missing_pin" {
+			t.Fatalf("missing pin: %d %s", response.Code, response.Body)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("continuation selected a new model: %d", calls.Load())
+	}
+	response := responsesRequest(fixture.router, id, `{"model":"auto","input":"first"}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("initial turn: %d %s", response.Code, response.Body)
+	}
+	for _, body := range []string{
+		`{"model":"auto","input":"next","previous_response_id":"resp_123"}`,
+		`{"model":"auto","previous_response_id":"resp_456"}`,
+		`{"model":"auto","input":"next","conversation":"conv_123"}`,
+	} {
+		response = responsesRequest(fixture.router, id, body)
+		if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
+			t.Fatalf("pinned continuation: %d %s", response.Code, response.Body)
+		}
+	}
+	response = responsesRequest(fixture.router, id, `{"model":"auto","previous_response_id":"resp_456","tools":[{"type":"function","name":"lookup"}]}`)
+	if response.Code != http.StatusConflict || decodeAPIError(t, response).Code != "auto_incompatible" {
+		t.Fatalf("incompatible continuation: %d %s", response.Code, response.Body)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("selector calls=%d, want 1", calls.Load())
+	}
+}
+
+func TestAutoResponsesRejectsUnsupportedInput(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newAutoFixture(t, selectorReply(&calls, "1"))
+	for _, fields := range []string{
+		`"input":42`, `"input":null`, `"input":[]`, `"input":[null]`,
+		`"input":[{"role":"user","content":[{"type":"input_file","file_id":"f1"}]}]`,
+		`"input":"lookup","tools":[{"type":"web_search"}]`,
+		`"input":[{"type":"item_reference","id":"msg_123"}]`,
+		`"input":"lookup","max_output_tokens":-1`,
+	} {
+		response := responsesRequest(fixture.router, "", `{"model":"auto",`+fields+`}`)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", fields, response.Code, response.Body)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid input reached selector: %d", calls.Load())
+	}
+}
+
+func TestAutoResponsesStreamingAndExplicitRoute(t *testing.T) {
+	const stream = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"fast\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"fast\"}}\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"fast"}]}`)
+		case "/v1/responses":
+			calls.Add(1)
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body["model"] != "fast" || body["stream"] != true {
+				t.Errorf("upstream request: %v", body)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, _ = io.WriteString(w, stream)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	cfg := config.Default()
+	cfg.Endpoints = []config.EndpointConfig{{Name: "fast", URL: upstream.URL}}
+	cfg.AutoRouting = &config.AutoRouting{SelectorModel: "unused", Candidates: map[string]string{"fast": "Routine work"}}
+	router, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.Discover()
+	for _, model := range []string{"auto", "fast"} {
+		response := responsesRequest(router, "", `{"model":"`+model+`","input":"hello","stream":true}`)
+		if response.Code != http.StatusOK || response.Body.String() != stream || response.Header().Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("%s streaming: %d %v %s", model, response.Code, response.Header(), response.Body)
+		}
+		wantHeader := ""
+		if model == "auto" {
+			wantHeader = "fast"
+		}
+		if response.Header().Get(selectedHeader) != wantHeader {
+			t.Fatalf("%s selected header=%q", model, response.Header().Get(selectedHeader))
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls=%d, want 2", calls.Load())
+	}
 }
 
 func autoRequest(router http.Handler, id, auth, body string) *httptest.ResponseRecorder {
@@ -216,6 +412,10 @@ func TestAutoPinsCopilotConversationByMessageHistory(t *testing.T) {
 	response = autoRequest(router, "", "", followup)
 	if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
 		t.Fatalf("same conversation switched models: %d %s", response.Code, response.Body)
+	}
+	response = autoRequest(router, "", "", followup)
+	if response.Code != http.StatusOK || response.Header().Get(selectedHeader) != "fast" {
+		t.Fatalf("follow-up retry switched models: %d %s", response.Code, response.Body)
 	}
 
 	newChat := `{"model":"auto","messages":[{"role":"system","content":"updated client system prompt"},{"role":"user","content":"a different first question"}]}`

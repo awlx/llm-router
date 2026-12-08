@@ -195,12 +195,22 @@ check that the prompt and output fit together.
 
 Clients:
 
-- Send `model: "auto"` to `POST /v1/chat/completions`.
+- Send `model: "auto"` to `POST /v1/chat/completions` or `POST /v1/responses`.
 - If the client supports custom headers, send `X-LLM-Conversation-ID` with a
   random UUID and reuse it with the same `Authorization` header for every turn.
   If the header is absent, the router matches the conversation using hashes of
   its non-system messages. It does not retain those messages.
 - Read the selected model from the response header `X-LLM-Selected-Model`.
+
+Responses requests keep their original format. The selected server must support
+`/v1/responses`; the router does not translate protocols. Auto routing supports
+text, images, function tools and `text.format` structured output. Other input
+and tool types return `400`.
+
+For Responses clients without custom headers, send the full `input` history on
+each turn. Requests with `previous_response_id` or `conversation` need
+`X-LLM-Conversation-ID` and an existing pin. If the pin is missing, the router
+returns `409` rather than selecting another model for server-side history.
 
 Selection:
 

@@ -100,6 +100,7 @@ type pin struct {
 
 type autoHistory struct {
 	prefixes [][sha256.Size]byte
+	hasReply bool
 }
 
 func inspectAutoHistory(body []byte) (autoHistory, error) {
@@ -109,20 +110,32 @@ func inspectAutoHistory(body []byte) (autoHistory, error) {
 	if err := json.Unmarshal(body, &request); err != nil {
 		return autoHistory{}, errors.New("invalid chat history for auto routing")
 	}
+	return hashAutoHistory(request.Messages, true)
+}
+
+func hashAutoHistory(messages []json.RawMessage, requireRole bool) (autoHistory, error) {
 	var history autoHistory
 	var previous [sha256.Size]byte
-	for _, raw := range request.Messages {
+	for _, raw := range messages {
 		var message map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &message); err != nil {
 			return autoHistory{}, errors.New("invalid chat message for auto routing")
 		}
 		var role string
-		if err := json.Unmarshal(message["role"], &role); err != nil {
+		if err := json.Unmarshal(message["role"], &role); err != nil && (requireRole || isSet(message["role"])) {
 			return autoHistory{}, errors.New("chat message role is required for auto routing")
 		}
 		if role == "system" || role == "developer" {
 			continue
 		}
+		var itemType string
+		if !requireRole && isSet(message["type"]) {
+			if err := json.Unmarshal(message["type"], &itemType); err != nil {
+				return autoHistory{}, errors.New("invalid Responses input type for auto routing")
+			}
+		}
+		history.hasReply = history.hasReply || role == "assistant" || role == "tool" || role == "function" ||
+			itemType == "function_call" || itemType == "function_call_output" || itemType == "reasoning"
 		var canonical any
 		if err := json.Unmarshal(raw, &canonical); err != nil {
 			return autoHistory{}, errors.New("invalid chat message for auto routing")
@@ -170,6 +183,7 @@ func newAutoRouter(cfg *config.AutoRouting) *autoRouter {
 
 type autoRequirements struct {
 	images, tools, structured bool
+	continuation              bool
 	outputTokens              int
 	task                      string
 }
@@ -385,7 +399,8 @@ func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequiremen
 	if useHistory && existing == nil {
 		for candidateKey, candidatePin := range a.pins {
 			if candidateKey.auth != key.auth || candidatePin.historyCount <= 0 ||
-				candidatePin.historyCount >= len(history.prefixes) ||
+				candidatePin.historyCount > len(history.prefixes) ||
+				(candidatePin.historyCount == len(history.prefixes) && !history.hasReply) ||
 				history.prefixes[candidatePin.historyCount-1] != candidatePin.historyHash {
 				continue
 			}
@@ -414,6 +429,13 @@ func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequiremen
 			return autoCandidate{}, "selection_failed", existing.err
 		}
 		return existing.choice, "pinned", nil
+	}
+	if req.continuation {
+		a.mu.Unlock()
+		return autoCandidate{}, "missing_pin", &autoError{
+			http.StatusConflict, "auto_unavailable", "invalid_request_error", "auto_missing_pin",
+			"stateful auto routing requires an existing " + conversationHeader + " pin; send full input history to start a conversation",
+		}
 	}
 	if len(a.pins) >= autoPinLimit {
 		a.mu.Unlock()
@@ -483,13 +505,23 @@ func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, bo
 			delete(fields, key)
 		}
 	}
-	requirements, err := inspectAutoRequest(body)
+	var requirements autoRequirements
+	var history autoHistory
+	var err error
+	if request.URL.Path == "/v1/responses" {
+		requirements, history, err = inspectAutoResponses(body)
+	} else {
+		requirements, err = inspectAutoRequest(body)
+		if err == nil {
+			history, err = inspectAutoHistory(body)
+		}
+	}
 	if err != nil {
 		return fail(http.StatusBadRequest, "invalid_request", "invalid_request_error", "invalid_request", err.Error())
 	}
-	history, err := inspectAutoHistory(body)
-	if err != nil {
-		return fail(http.StatusBadRequest, "invalid_request", "invalid_request_error", "invalid_request", err.Error())
+	if requirements.continuation && len(ids) == 0 {
+		return fail(http.StatusBadRequest, "invalid_request", "invalid_request_error", "invalid_conversation_id",
+			"stateful auto routing requires "+conversationHeader+"; otherwise send full input history without previous_response_id or conversation")
 	}
 	key := pinKey{auth: sha256.Sum256([]byte(request.Header.Get("Authorization")))}
 	useHistory := len(ids) == 0
