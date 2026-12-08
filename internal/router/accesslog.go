@@ -4,6 +4,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,11 +82,18 @@ func clientIPForAuth(request *http.Request, trusted []*net.IPNet) net.IP {
 // logRequest writes one summary line when a proxied request finishes. The caller holds o.mu.
 func logRequest(request *http.Request, o *requestObservation, duration time.Duration) {
 	clientIP, directIP, forwardedFor := requestAddresses(request, o.trustedProxies)
+	var extra strings.Builder
 	if o.guest != "" {
-		log.Printf("request client_ip=%q x_forwarded_for=%q direct_ip=%q method=%q path=%q model=%q endpoint=%q status=%d outcome=%q duration_ms=%d request_bytes=%d response_bytes=%d guest=%q",
-			clientIP, forwardedFor, directIP, request.Method, request.URL.Path, o.requestedModel, o.endpoint, o.code, o.outcome, duration.Milliseconds(), o.inputBytes, o.bytes, o.guest)
-		return
+		extra.WriteString(" guest=")
+		extra.WriteString(strconv.Quote(o.guest))
 	}
-	log.Printf("request client_ip=%q x_forwarded_for=%q direct_ip=%q method=%q path=%q model=%q endpoint=%q status=%d outcome=%q duration_ms=%d request_bytes=%d response_bytes=%d",
-		clientIP, forwardedFor, directIP, request.Method, request.URL.Path, o.requestedModel, o.endpoint, o.code, o.outcome, duration.Milliseconds(), o.inputBytes, o.bytes)
+	if o.toolsCanonicalized {
+		extra.WriteString(" tools_canonicalized=true")
+	}
+	if o.prefixStatus != "" {
+		extra.WriteString(" prefix=")
+		extra.WriteString(strconv.Quote(o.prefixStatus))
+	}
+	log.Printf("request client_ip=%q x_forwarded_for=%q direct_ip=%q method=%q path=%q model=%q endpoint=%q status=%d outcome=%q duration_ms=%d request_bytes=%d response_bytes=%d%s",
+		clientIP, forwardedFor, directIP, request.Method, request.URL.Path, o.requestedModel, o.endpoint, o.code, o.outcome, duration.Milliseconds(), o.inputBytes, o.bytes, extra.String())
 }

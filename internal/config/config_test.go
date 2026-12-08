@@ -164,3 +164,25 @@ func TestLoadConfigAutoRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigPoolAndPrefixOptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	write := func(raw string) (Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	cfg, err := write(`{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2"}]}`)
+	if err != nil || cfg.MaxIdleConnsPerHost != 32 || cfg.CanonicalizeTools || cfg.PrefixCacheDiagnostics {
+		t.Fatalf("defaults=%+v err=%v", cfg, err)
+	}
+	cfg, err = write(`{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2"}],"max_idle_conns_per_host":64,"canonicalize_tools":true,"prefix_cache_diagnostics":true}`)
+	if err != nil || cfg.MaxIdleConnsPerHost != 64 || !cfg.CanonicalizeTools || !cfg.PrefixCacheDiagnostics {
+		t.Fatalf("custom=%+v err=%v", cfg, err)
+	}
+	if _, err := write(`{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2"}],"max_idle_conns_per_host":0}`); err == nil {
+		t.Fatal("expected error for max_idle_conns_per_host=0")
+	}
+}

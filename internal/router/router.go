@@ -61,11 +61,29 @@ type Router struct {
 	lastSeen    map[string]seenModels
 	// auto is nil when auto routing is disabled.
 	auto *autoRouter
+	// prefix is nil when prefix cache diagnostics are disabled.
+	prefix *prefixTracker
 	// guests is nil when guests_file is not configured.
 	guests *guestManager
 }
 
-func newEndpoint(config config.EndpointConfig, responseHeaderTimeout time.Duration) (*endpoint, error) {
+func newPooledTransport(maxIdlePerHost int, responseHeaderTimeout, idleTimeout time.Duration) *http.Transport {
+	if maxIdlePerHost < 1 {
+		maxIdlePerHost = 32
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = maxIdlePerHost
+	transport.MaxIdleConns = max(128, maxIdlePerHost*4)
+	if responseHeaderTimeout > 0 {
+		transport.ResponseHeaderTimeout = responseHeaderTimeout
+	}
+	if idleTimeout > 0 {
+		transport.IdleConnTimeout = idleTimeout
+	}
+	return transport
+}
+
+func newEndpoint(config config.EndpointConfig, responseHeaderTimeout time.Duration, maxIdlePerHost int) (*endpoint, error) {
 	target, err := url.Parse(strings.TrimRight(config.URL, "/"))
 	if err != nil {
 		return nil, err
@@ -79,11 +97,12 @@ func newEndpoint(config config.EndpointConfig, responseHeaderTimeout time.Durati
 			request.Header.Set("Authorization", "Bearer "+config.APIKey)
 		}
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = responseHeaderTimeout
-	proxy.Transport = transport
+	proxy.Transport = newPooledTransport(maxIdlePerHost, responseHeaderTimeout, 0)
 	proxy.FlushInterval = -1
-	proxy.ErrorHandler = func(writer http.ResponseWriter, _ *http.Request, proxyErr error) {
+	proxy.ErrorHandler = func(writer http.ResponseWriter, request *http.Request, proxyErr error) {
+		if request.Context().Err() != nil {
+			return
+		}
 		log.Printf("proxy %s: %v", config.Name, proxyErr)
 		writeError(writer, http.StatusBadGateway, "upstream unavailable", "upstream_error", "upstream_unavailable")
 	}
@@ -92,9 +111,15 @@ func newEndpoint(config config.EndpointConfig, responseHeaderTimeout time.Durati
 
 // New creates a Router. Call Discover before it serves requests.
 func New(cfg config.Config) (*Router, error) {
+	if cfg.MaxIdleConnsPerHost < 1 {
+		cfg.MaxIdleConnsPerHost = config.Default().MaxIdleConnsPerHost
+	}
 	result := &Router{
-		config:   cfg,
-		client:   &http.Client{Timeout: time.Duration(cfg.DiscoveryTimeoutSeconds) * time.Second},
+		config: cfg,
+		client: &http.Client{
+			Transport: newPooledTransport(cfg.MaxIdleConnsPerHost, 0, 0),
+			Timeout:   time.Duration(cfg.DiscoveryTimeoutSeconds) * time.Second,
+		},
 		snapshot: registrySnapshot{},
 		lastSeen: map[string]seenModels{},
 	}
@@ -126,7 +151,7 @@ func New(cfg config.Config) (*Router, error) {
 		result.guests = manager
 	}
 	for _, item := range cfg.Endpoints {
-		upstream, err := newEndpoint(item, time.Duration(cfg.ResponseHeaderTimeoutSeconds)*time.Second)
+		upstream, err := newEndpoint(item, time.Duration(cfg.ResponseHeaderTimeoutSeconds)*time.Second, cfg.MaxIdleConnsPerHost)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +167,10 @@ func New(cfg config.Config) (*Router, error) {
 		}
 	}
 	if cfg.AutoRouting != nil {
-		result.auto = newAutoRouter(cfg.AutoRouting)
+		result.auto = newAutoRouter(cfg.AutoRouting, cfg.MaxIdleConnsPerHost)
+	}
+	if cfg.PrefixCacheDiagnostics {
+		result.prefix = newPrefixTracker(prefixCacheLimit)
 	}
 	result.metrics = newRouterMetrics(result)
 	return result, nil

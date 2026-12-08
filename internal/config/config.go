@@ -34,6 +34,12 @@ type Config struct {
 	ShutdownTimeoutSeconds int `json:"shutdown_timeout_seconds"`
 	// DiscoveryGraceSeconds keeps the models of a failed endpoint for this time and returns 503 for them.
 	DiscoveryGraceSeconds int `json:"discovery_grace_seconds"`
+	// MaxIdleConnsPerHost sets the idle HTTP connection pool size per upstream host.
+	MaxIdleConnsPerHost int `json:"max_idle_conns_per_host"`
+	// CanonicalizeTools sorts tool definitions and their JSON keys to improve upstream prefix-cache hits.
+	CanonicalizeTools bool `json:"canonicalize_tools,omitempty"`
+	// PrefixCacheDiagnostics tracks per-conversation prefix hash drift without retaining prompts.
+	PrefixCacheDiagnostics bool `json:"prefix_cache_diagnostics,omitempty"`
 	// ClientAPIKey enables bearer-token authentication for clients. LLM_ROUTER_API_KEY overrides it.
 	ClientAPIKey string `json:"client_api_key,omitempty"`
 	// GuestsFile points to a read-only JSON file of named guest API keys and limits.
@@ -103,6 +109,7 @@ func Default() Config {
 		ResponseHeaderTimeoutSeconds: 600,
 		ShutdownTimeoutSeconds:       30,
 		DiscoveryGraceSeconds:        60,
+		MaxIdleConnsPerHost:          32,
 		TrustedProxies:               []string{"127.0.0.0/8", "::1/128"},
 	}
 }
@@ -122,8 +129,8 @@ func Load(path string) (Config, error) {
 	if config.Listen == "" || len(config.Endpoints) == 0 {
 		return Config{}, errors.New("listen and at least one endpoint are required")
 	}
-	if config.DiscoveryIntervalSeconds < 1 || config.DiscoveryTimeoutSeconds < 1 || config.MaxRequestBytes < 1024 || config.ResponseHeaderTimeoutSeconds < 1 || config.ShutdownTimeoutSeconds < 1 || config.DiscoveryGraceSeconds < 0 {
-		return Config{}, errors.New("invalid discovery interval, timeout, grace, response header timeout, shutdown timeout, or request size")
+	if config.DiscoveryIntervalSeconds < 1 || config.DiscoveryTimeoutSeconds < 1 || config.MaxRequestBytes < 1024 || config.ResponseHeaderTimeoutSeconds < 1 || config.ShutdownTimeoutSeconds < 1 || config.DiscoveryGraceSeconds < 0 || config.MaxIdleConnsPerHost < 1 {
+		return Config{}, errors.New("invalid discovery interval, timeout, grace, response header timeout, shutdown timeout, idle connection pool size, or request size")
 	}
 	if key := os.Getenv("LLM_ROUTER_API_KEY"); key != "" {
 		config.ClientAPIKey = key
