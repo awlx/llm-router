@@ -46,13 +46,14 @@ type seenModels struct {
 
 // Router routes requests by model to the discovered endpoints.
 type Router struct {
-	metrics        *routerMetrics
-	trustedProxies []*net.IPNet
-	config         config.Config
-	client         *http.Client
-	endpoints      []*endpoint
-	mu             sync.RWMutex
-	snapshot       registrySnapshot
+	metrics          *routerMetrics
+	trustedProxies   []*net.IPNet
+	authTrustedCIDRs []*net.IPNet
+	config           config.Config
+	client           *http.Client
+	endpoints        []*endpoint
+	mu               sync.RWMutex
+	snapshot         registrySnapshot
 	// corsOrigins is nil when CORS is disabled.
 	corsOrigins map[string]bool
 	// discoveryMu serializes discovery cycles and protects lastSeen.
@@ -60,6 +61,8 @@ type Router struct {
 	lastSeen    map[string]seenModels
 	// auto is nil when auto routing is disabled.
 	auto *autoRouter
+	// guests is nil when guests_file is not configured.
+	guests *guestManager
 }
 
 func newEndpoint(config config.EndpointConfig, responseHeaderTimeout time.Duration) (*endpoint, error) {
@@ -100,6 +103,28 @@ func New(cfg config.Config) (*Router, error) {
 		return nil, err
 	}
 	result.trustedProxies = trusted
+	if len(cfg.AuthTrustedCIDRs) > 0 {
+		authCIDRs, err := config.ParseTrustedProxies(cfg.AuthTrustedCIDRs)
+		if err != nil {
+			return nil, err
+		}
+		result.authTrustedCIDRs = authCIDRs
+	}
+	if cfg.GuestsFile != "" {
+		guestsCfg, err := config.LoadGuests(cfg.GuestsFile)
+		if err != nil {
+			return nil, err
+		}
+		manager, err := newGuestManager(guestsCfg, cfg.GuestsMaxInFlight, func(guest string, count int) {
+			if result.metrics != nil {
+				result.metrics.guestInFlight.WithLabelValues(guest).Set(float64(count))
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		result.guests = manager
+	}
 	for _, item := range cfg.Endpoints {
 		upstream, err := newEndpoint(item, time.Duration(cfg.ResponseHeaderTimeoutSeconds)*time.Second)
 		if err != nil {
@@ -121,4 +146,17 @@ func New(cfg config.Config) (*Router, error) {
 	}
 	result.metrics = newRouterMetrics(result)
 	return result, nil
+}
+
+// ReloadGuests reloads guests_file from disk without interrupting open connections.
+// If loading or validation fails, the previously loaded guest table stays active.
+func (r *Router) ReloadGuests() error {
+	if r.config.GuestsFile == "" || r.guests == nil {
+		return nil
+	}
+	guestsCfg, err := config.LoadGuests(r.config.GuestsFile)
+	if err != nil {
+		return err
+	}
+	return r.guests.load(guestsCfg)
 }

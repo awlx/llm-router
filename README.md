@@ -133,8 +133,11 @@ Run `llm-router -version` to show the installed version.
 | `endpoints[].url` | | Server address. The router removes a trailing `/v1`. |
 | `endpoints[].api_key` | | API key for a server that needs authentication, for example vLLM with `--api-key`. |
 | `endpoints[].api_key_env` | | Name of an environment variable that contains the API key. Use this or `api_key`, not both. |
-| `client_api_key` | | API key for clients. Clients send `Authorization: Bearer <key>`. The environment variable `LLM_ROUTER_API_KEY` has priority. |
-| `auth_exempt_paths` | | Paths that do not need the client API key. Allowed values: `/metrics`, `/health`, `/ready`. |
+| `client_api_key` | | Admin API key for clients. Clients send `Authorization: Bearer <key>`. The environment variable `LLM_ROUTER_API_KEY` has priority. |
+| `guests_file` | | Path to a read-only JSON file of named guest API keys and limits. See [Guest API keys](#guest-api-keys). |
+| `guests_max_in_flight` | `0` | Shared concurrent inference limit across all guest keys. `0` disables the shared cap. Requires `guests_file`. |
+| `auth_trusted_cidrs` | | Client IP addresses or CIDR ranges allowed without an API key when `client_api_key` or `guests_file` is set. Uses the client IP resolved through `trusted_proxies`. |
+| `auth_exempt_paths` | | Paths that do not need an API key. Allowed values: `/metrics`, `/health`, `/ready`. |
 | `trusted_proxies` | `["127.0.0.0/8", "::1/128"]` | Proxy addresses or CIDR ranges that can set the client IP with `X-Forwarded-For`. Set `[]` to ignore the header. |
 | `model_metadata` | | Extra fields for model entries in `GET /v1/models`. |
 | `cors_allowed_origins` | | Browser origins for CORS. See [Browser clients](#browser-clients). |
@@ -234,14 +237,79 @@ If a server sends a model with the ID `auto`, auto routing returns `409`.
 
 ## Client authentication
 
-Set `LLM_ROUTER_API_KEY` or `client_api_key` to make all routes need the key,
-including `/metrics`, `/health` and `/ready`. Requests without the correct key
-get `401` with the error code `invalid_api_key`.
+Set `LLM_ROUTER_API_KEY`, `client_api_key`, or `guests_file` to require authentication.
+Requests without valid credentials get `401` with the error code `invalid_api_key`.
 
-- The router does not send the client key to the servers.
-- To let Prometheus or a liveness probe connect without the key, add the path
+- The router does not send `client_api_key` or guest API keys to model servers.
+- To let Prometheus or a liveness probe connect without a key, add the path
   to `auth_exempt_paths`, for example `["/metrics", "/health"]`.
-- CORS preflight requests (`OPTIONS`) from an origin in `cors_allowed_origins` do not need the key.
+- To let trusted local networks connect without a key while external clients need
+  a key, set `auth_trusted_cidrs`, for example `["192.0.2.0/24"]`. Behind a reverse
+  proxy, configure the proxy to overwrite `X-Forwarded-For` and do not include the
+  proxy IP in `auth_trusted_cidrs` unless direct requests from that proxy are trusted.
+- CORS preflight requests (`OPTIONS`) from an origin in `cors_allowed_origins` do not need a key.
+
+## Guest API keys
+
+Use `guests_file` to give external users individual revocable API keys with model
+allowlists and request limits. The router process only reads `guests_file` and never
+writes to `config.json` or `guests_file`.
+
+Manage `guests_file` with the CLI. Plaintext keys are printed once by the CLI and
+stored only as salted SHA-256 hashes:
+
+```sh
+# Create a guest and print its one-time API key
+llm-router guests add -file /etc/llm-router/guests.json \
+  -name alice -models fast-model,auto -max-in-flight 1 -rpm 20 -max-request-bytes 4194304
+
+# List configured guests (never prints keys or hashes)
+llm-router guests list -file /etc/llm-router/guests.json
+
+# Change limits, rotate a key, disable/enable, or remove a guest
+llm-router guests update -file /etc/llm-router/guests.json -name alice -models fast-model -rpm 10
+llm-router guests rotate -file /etc/llm-router/guests.json -name alice
+llm-router guests disable -file /etc/llm-router/guests.json -name alice
+llm-router guests enable -file /etc/llm-router/guests.json -name alice
+llm-router guests remove -file /etc/llm-router/guests.json -name alice
+```
+
+You can pass `-config /etc/llm-router/config.json` (or `LLM_ROUTER_CONFIG`) instead of
+`-file` to use `guests_file` from the router config.
+
+Send `SIGHUP` (or run `sudo systemctl reload llm-router`) to reload `guests_file`
+without closing open streams. If the file is invalid, the router logs the error
+and keeps the previous guest table.
+
+When using the Debian package or systemd unit (`User=llm-router`, `Group=llm-router`),
+set group read permission on `guests.json` after creating it:
+
+```sh
+sudo chgrp llm-router /etc/llm-router/guests.json
+sudo chmod 0640 /etc/llm-router/guests.json
+```
+
+Later CLI updates preserve non-world-readable permissions and file ownership.
+
+Guest rules:
+
+- Guest keys cannot access `/health`, `/ready`, or `/metrics` (`403 forbidden`),
+  unless a path is listed in `auth_exempt_paths`.
+- `allowed_models` must list specific model IDs or `["*"]`. `GET /v1/models`
+  shows only allowed models. Requests for other models get `403 model_not_allowed`
+  before upstream lookup.
+- With `auto_routing`, add `"auto"` to `allowed_models` to let a guest use
+  `model: "auto"`. Auto routing selects only from candidates in the guest's
+  `allowed_models`.
+- `max_in_flight` caps concurrent inference requests per guest; `guests_max_in_flight`
+  in `config.json` caps concurrent inference requests across all guests (`429 concurrency_limit_exceeded`).
+  Trusted CIDRs and `client_api_key` are not subject to guest limits.
+- `requests_per_minute` limits requests per guest in a sliding 60-second window
+  (`429 rate_limit_exceeded` with `Retry-After`).
+- `max_request_bytes` applies a stricter per-guest request body limit when smaller
+  than the router's `max_request_bytes`.
+- Disabled guest keys are rejected with `401` even from `auth_trusted_cidrs`.
+  Valid guest keys sent from `auth_trusted_cidrs` still enforce that guest's limits.
 
 ## Server failures
 
@@ -335,6 +403,9 @@ client IP, model, server name, status, outcome, duration and body sizes.
 | `llm_router_model_conflicts` | Gauge | none |
 | `llm_router_discovery_last_update_timestamp_seconds` | Gauge | none |
 | `llm_router_auto_routing_duration_seconds` | Histogram | `result` |
+| `llm_router_guest_requests_total` | Counter | `guest`, `model`, `code`, `outcome` |
+| `llm_router_guest_requests_in_flight` | Gauge | `guest` |
+| `llm_router_guests` | Gauge | none |
 
 Labels:
 
@@ -345,7 +416,8 @@ Labels:
 - `route`: the request path, for example `/v1/chat/completions`.
 - `code`: the HTTP status code that the client gets.
 - `outcome`: `completed`, `upstream_error`, `invalid_request`,
-  `unknown_model`, `conflict`, `endpoint_unavailable`, `canceled` or `aborted`.
+  `unknown_model`, `conflict`, `endpoint_unavailable`, `canceled`, `aborted`,
+  `model_not_allowed`, `rate_limited`, or `concurrency_limited`.
   Auto routing adds `auto_unavailable` and `auto_incompatible`.
 - `result`: `success` or `error`. For auto routing: `selected`, `single_candidate`,
   `fallback`, `pinned`, or an error result such as `selector_failed` or `no_candidate`.

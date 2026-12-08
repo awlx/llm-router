@@ -21,6 +21,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "guests" {
+		if err := runGuestsCommand(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	configPath := flag.String("config", "", "path to the JSON config file (default: $LLM_ROUTER_CONFIG)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -60,6 +67,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	watchGuestReload(ctx, cfg.GuestsFile, llmRouter)
 	log.Printf("llm-router %s listening on %s with %d endpoints", version.Version, cfg.Listen, len(cfg.Endpoints))
 	if err := server.Serve(ctx, httpServer, listener, time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)

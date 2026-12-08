@@ -12,6 +12,7 @@ Environment=LLM_ROUTER_CONFIG=/etc/llm-router/config.json
 # Optional. Set variables for api_key_env here, for example VLLM_API_KEY=...
 EnvironmentFile=-/etc/default/llm-router
 ExecStart=/usr/local/bin/llm-router
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
 UMask=0077

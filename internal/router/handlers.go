@@ -5,23 +5,26 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/awlx/llm-router/internal/config"
 )
 
-func (r *Router) models(writer http.ResponseWriter) {
+func (r *Router) models(writer http.ResponseWriter, caller principal) {
 	r.mu.RLock()
 	ids := make([]string, 0, len(r.snapshot.documents))
 	for id := range r.snapshot.documents {
-		ids = append(ids, id)
+		if caller.allowsModel(id) {
+			ids = append(ids, id)
+		}
 	}
 	sort.Strings(ids)
 	documents := make([]json.RawMessage, 0, len(ids))
 	for _, id := range ids {
 		documents = append(documents, r.snapshot.documents[id])
 	}
-	if r.auto != nil && autoNameFree(r.snapshot) {
+	if r.auto != nil && autoNameFree(r.snapshot) && caller.allowsModel(config.AutoModel) {
 		documents = append(documents, autoDocument)
 	}
 	r.mu.RUnlock()
@@ -29,7 +32,11 @@ func (r *Router) models(writer http.ResponseWriter) {
 	_ = json.NewEncoder(writer).Encode(modelDocument{Object: "list", Data: documents})
 }
 
-func (r *Router) model(writer http.ResponseWriter, id string) {
+func (r *Router) model(writer http.ResponseWriter, id string, caller principal) {
+	if !caller.allowsModel(id) {
+		writeError(writer, http.StatusForbidden, fmt.Sprintf("model %q is not allowed for this API key", id), "invalid_request_error", "model_not_allowed")
+		return
+	}
 	r.mu.RLock()
 	document, ok := r.snapshot.documents[id]
 	if !ok && id == config.AutoModel && r.auto != nil && autoNameFree(r.snapshot) {
@@ -82,9 +89,14 @@ func (r *Router) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if r.cors(writer, request) {
 		return
 	}
-	if !r.authorized(request) {
+	caller, status := r.authenticate(request)
+	switch status {
+	case authUnauthorized:
 		writer.Header().Set("WWW-Authenticate", `Bearer realm="llm-router"`)
 		writeError(writer, http.StatusUnauthorized, "missing or invalid API key", "invalid_request_error", "invalid_api_key")
+		return
+	case authForbidden:
+		writeError(writer, http.StatusForbidden, "guest key cannot access this route", "invalid_request_error", "forbidden")
 		return
 	}
 	switch {
@@ -100,12 +112,32 @@ func (r *Router) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case request.Method == http.MethodGet && request.URL.Path == "/ready":
 		r.ready(writer)
 	case request.Method == http.MethodGet && request.URL.Path == "/v1/models":
-		r.models(writer)
+		if !r.allowGuestNonProxyRate(writer, caller) {
+			return
+		}
+		r.models(writer, caller)
 	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/v1/models/") && len(request.URL.Path) > len("/v1/models/"):
-		r.model(writer, strings.TrimPrefix(request.URL.Path, "/v1/models/"))
+		if !r.allowGuestNonProxyRate(writer, caller) {
+			return
+		}
+		r.model(writer, strings.TrimPrefix(request.URL.Path, "/v1/models/"), caller)
 	case request.Method == http.MethodPost && proxyRoutes[request.URL.Path]:
-		r.proxy(writer, request)
+		r.proxy(writer, request, caller)
 	default:
 		writeError(writer, http.StatusNotFound, "route not found", "invalid_request_error", "not_found")
 	}
+}
+
+func (r *Router) allowGuestNonProxyRate(writer http.ResponseWriter, caller principal) bool {
+	if caller.kind != principalGuest || caller.guest == nil {
+		return true
+	}
+	allowed, retryAfter := r.guests.allowRate(caller.guest.name, caller.guest.requestsPerMinute)
+	if allowed {
+		return true
+	}
+	r.metrics.guestRequests.WithLabelValues(caller.guest.name, "", strconv.Itoa(http.StatusTooManyRequests), "rate_limited").Inc()
+	writer.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	writeError(writer, http.StatusTooManyRequests, "rate limit exceeded", "rate_limit_error", "rate_limit_exceeded")
+	return false
 }

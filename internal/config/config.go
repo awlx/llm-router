@@ -36,6 +36,12 @@ type Config struct {
 	DiscoveryGraceSeconds int `json:"discovery_grace_seconds"`
 	// ClientAPIKey enables bearer-token authentication for clients. LLM_ROUTER_API_KEY overrides it.
 	ClientAPIKey string `json:"client_api_key,omitempty"`
+	// GuestsFile points to a read-only JSON file of named guest API keys and limits.
+	GuestsFile string `json:"guests_file,omitempty"`
+	// GuestsMaxInFlight caps total concurrent inference requests across all guest keys. 0 disables the shared cap.
+	GuestsMaxInFlight int `json:"guests_max_in_flight,omitempty"`
+	// AuthTrustedCIDRs lists client IP addresses or CIDR ranges allowed without an API key when auth is enabled.
+	AuthTrustedCIDRs []string `json:"auth_trusted_cidrs,omitempty"`
 	// AuthExemptPaths lists paths that do not need the client API key: /metrics, /health or /ready.
 	AuthExemptPaths []string `json:"auth_exempt_paths,omitempty"`
 	// TrustedProxies lists proxy addresses or CIDR ranges. Only these proxies can set the client IP with X-Forwarded-For.
@@ -124,6 +130,21 @@ func Load(path string) (Config, error) {
 	}
 	if _, err := ParseTrustedProxies(config.TrustedProxies); err != nil {
 		return Config{}, err
+	}
+	if config.GuestsMaxInFlight < 0 {
+		return Config{}, errors.New("guests_max_in_flight must be 0 or greater")
+	}
+	if config.GuestsMaxInFlight > 0 && strings.TrimSpace(config.GuestsFile) == "" {
+		return Config{}, errors.New("guests_max_in_flight requires guests_file")
+	}
+	config.GuestsFile = strings.TrimSpace(config.GuestsFile)
+	if len(config.AuthTrustedCIDRs) > 0 {
+		if config.ClientAPIKey == "" && config.GuestsFile == "" {
+			return Config{}, errors.New("auth_trusted_cidrs requires client_api_key or guests_file")
+		}
+		if _, err := ParseTrustedProxies(config.AuthTrustedCIDRs); err != nil {
+			return Config{}, fmt.Errorf("auth_trusted_cidrs: %w", err)
+		}
 	}
 	for _, path := range config.AuthExemptPaths {
 		if path != "/metrics" && path != "/health" && path != "/ready" {

@@ -41,10 +41,31 @@ func readModel(request *http.Request, maxBytes int64) (string, []byte, error) {
 	return identity.Model, body, nil
 }
 
-func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
+func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller principal) {
 	writer, observation := r.observe(writer, request)
+	observation.guest = caller.guestName()
 	defer observation.finish(request)
-	model, body, err := readModel(request, r.config.MaxRequestBytes)
+	maxBytes := r.config.MaxRequestBytes
+	if caller.kind == principalGuest && caller.guest != nil {
+		if allowed, retryAfter := r.guests.allowRate(caller.guest.name, caller.guest.requestsPerMinute); !allowed {
+			observation.outcome = "rate_limited"
+			writer.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(writer, http.StatusTooManyRequests, "rate limit exceeded", "rate_limit_error", "rate_limit_exceeded")
+			return
+		}
+		release, ok := r.guests.acquireSlot(caller.guest.name, caller.guest.maxInFlight)
+		if !ok {
+			observation.outcome = "concurrency_limited"
+			writer.Header().Set("Retry-After", "1")
+			writeError(writer, http.StatusTooManyRequests, "concurrency limit exceeded", "rate_limit_error", "concurrency_limit_exceeded")
+			return
+		}
+		defer release()
+		if caller.guest.maxRequestBytes > 0 && caller.guest.maxRequestBytes < maxBytes {
+			maxBytes = caller.guest.maxRequestBytes
+		}
+	}
+	model, body, err := readModel(request, maxBytes)
 	if errors.Is(err, errBodyTooLarge) {
 		writeError(writer, http.StatusRequestEntityTooLarge, err.Error(), "invalid_request_error", "request_too_large")
 		return
@@ -54,11 +75,16 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	observation.requestedModel = model
+	if !caller.allowsModel(model) {
+		observation.outcome = "model_not_allowed"
+		writeError(writer, http.StatusForbidden, fmt.Sprintf("model %q is not allowed for this API key", model), "invalid_request_error", "model_not_allowed")
+		return
+	}
 	if r.auto != nil && model == config.AutoModel &&
 		(request.URL.Path == "/v1/chat/completions" || request.URL.Path == "/v1/responses") {
-		selected, upstream := r.routeAuto(writer, request, body, observation)
+		selected, upstream := r.routeAuto(writer, request, body, observation, caller)
 		if upstream != nil {
-			r.forward(writer, request, upstream, selected, observation)
+			r.forward(writer, request, upstream, selected, observation, caller)
 		}
 		return
 	}
@@ -83,16 +109,16 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusNotFound, fmt.Sprintf("model %q does not exist", model), "invalid_request_error", "model_not_found")
 		return
 	}
-	r.forward(writer, request, upstream, model, observation)
+	r.forward(writer, request, upstream, model, observation, caller)
 }
 
-func (r *Router) forward(writer http.ResponseWriter, request *http.Request, upstream *endpoint, model string, observation *requestObservation) {
+func (r *Router) forward(writer http.ResponseWriter, request *http.Request, upstream *endpoint, model string, observation *requestObservation, caller principal) {
 	observation.endpoint, observation.model, observation.outcome = upstream.config.Name, model, "completed"
 	inflight := r.metrics.inflight.WithLabelValues(upstream.config.Name, model)
 	inflight.Inc()
 	defer inflight.Dec()
-	if r.config.ClientAPIKey != "" {
-		// Do not send the router API key to the server. An endpoint api_key is set again by the proxy.
+	if r.config.ClientAPIKey != "" || caller.kind == principalGuest {
+		// Do not send the router or guest API key to the server. An endpoint api_key is set again by the proxy.
 		request.Header.Del("Authorization")
 	}
 	upstream.proxy.ServeHTTP(writer, request)

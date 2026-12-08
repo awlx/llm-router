@@ -309,10 +309,13 @@ func autoNameFree(snapshot registrySnapshot) bool {
 		snapshot.unavailable[config.AutoModel] == ""
 }
 
-func (a *autoRouter) selectCandidate(ctx context.Context, snapshot registrySnapshot, req autoRequirements) (autoCandidate, string, *autoError) {
+func (a *autoRouter) selectCandidate(ctx context.Context, snapshot registrySnapshot, req autoRequirements, caller principal) (autoCandidate, string, *autoError) {
 	var eligible []autoCandidate
 	var fallback autoCandidate
 	for _, model := range a.models {
+		if !caller.allowsModel(model) {
+			continue
+		}
 		if upstream := snapshot.models[model]; upstream != nil && capabilitiesOf(snapshot.documents[model]).supports(req) {
 			candidate := autoCandidate{model, a.config.Candidates[model], upstream}
 			eligible = append(eligible, candidate)
@@ -392,7 +395,7 @@ func (a *autoRouter) askSelector(ctx context.Context, selector *endpoint, task s
 	return eligible[index-1], true
 }
 
-func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequirements, history autoHistory, useHistory bool) (autoCandidate, string, *autoError) {
+func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequirements, history autoHistory, useHistory bool, caller principal) (autoCandidate, string, *autoError) {
 	a := r.auto
 	a.mu.Lock()
 	existing := a.pins[key]
@@ -460,7 +463,7 @@ func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequiremen
 	a.pins[key] = entry
 	a.mu.Unlock()
 
-	choice, result, selectionErr := a.selectCandidate(ctx, r.currentSnapshot(), req)
+	choice, result, selectionErr := a.selectCandidate(ctx, r.currentSnapshot(), req, caller)
 	a.mu.Lock()
 	entry.choice, entry.err = choice, selectionErr
 	if selectionErr != nil {
@@ -472,7 +475,7 @@ func (r *Router) resolveAuto(ctx context.Context, key pinKey, req autoRequiremen
 }
 
 // routeAuto selects or reuses the pinned model and rewrites the model field. It returns nil after it writes an error.
-func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, body []byte, observation *requestObservation) (string, *endpoint) {
+func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, body []byte, observation *requestObservation, caller principal) (string, *endpoint) {
 	started := time.Now()
 	result := "invalid"
 	defer func() { r.metrics.autoDuration.WithLabelValues(result).Observe(time.Since(started).Seconds()) }()
@@ -523,17 +526,26 @@ func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, bo
 		return fail(http.StatusBadRequest, "invalid_request", "invalid_request_error", "invalid_conversation_id",
 			"stateful auto routing requires "+conversationHeader+"; otherwise send full input history without previous_response_id or conversation")
 	}
-	key := pinKey{auth: sha256.Sum256([]byte(request.Header.Get("Authorization")))}
+	authScope := request.Header.Get("Authorization")
+	if caller.kind == principalGuest && caller.guest != nil {
+		authScope = "guest:" + caller.guest.name
+	}
+	key := pinKey{auth: sha256.Sum256([]byte(authScope))}
 	useHistory := len(ids) == 0
 	if !useHistory {
 		key.id = ids[0]
 	}
-	candidate, decision, routeErr := r.resolveAuto(request.Context(), key, requirements, history, useHistory)
+	candidate, decision, routeErr := r.resolveAuto(request.Context(), key, requirements, history, useHistory, caller)
 	result = decision
 	if routeErr != nil {
 		return fail(routeErr.status, routeErr.outcome, routeErr.errorType, routeErr.code, routeErr.message)
 	}
 	model := candidate.model
+	if !caller.allowsModel(model) {
+		result = "pinned_not_allowed"
+		return fail(http.StatusForbidden, "model_not_allowed", "invalid_request_error", "model_not_allowed",
+			fmt.Sprintf("pinned model %q is no longer allowed for this API key; send a new conversation ID to select again", model))
+	}
 	observation.model = model
 	snapshot := r.currentSnapshot()
 	if snapshot.models[model] != candidate.upstream {

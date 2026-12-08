@@ -27,6 +27,8 @@ type routerMetrics struct {
 	discoveries       *prometheus.CounterVec
 	discoveryDuration *prometheus.HistogramVec
 	autoDuration      *prometheus.HistogramVec
+	guestRequests     *prometheus.CounterVec
+	guestInFlight     *prometheus.GaugeVec
 }
 
 func newRouterMetrics(owner *Router) *routerMetrics {
@@ -45,11 +47,16 @@ func newRouterMetrics(owner *Router) *routerMetrics {
 		discoveries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_discovery_requests_total", Help: "Endpoint discovery attempts by success or error."}, []string{"endpoint", "result"}),
 		discoveryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_discovery_duration_seconds", Help: "Endpoint model discovery duration.", Buckets: prometheus.DefBuckets}, []string{"endpoint"}),
 		autoDuration:      prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "llm_router_auto_routing_duration_seconds", Help: "Auto routing decisions and their latency before proxying, by result.", Buckets: prometheus.DefBuckets}, []string{"result"}),
+		guestRequests:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_guest_requests_total", Help: "Guest API requests by guest name, model, HTTP status code and outcome."}, []string{"guest", "model", "code", "outcome"}),
+		guestInFlight:     prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "llm_router_guest_requests_in_flight", Help: "Inference requests currently in flight for a guest key."}, []string{"guest"}),
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(result.requests, result.duration, result.headers, result.firstByte, result.responseBytes, result.requestBytes, result.requestSize, result.responseSize, result.inflight, result.discoveries, result.discoveryDuration, &discoveryCollector{owner: owner})
 	if owner.auto != nil {
 		registry.MustRegister(result.autoDuration)
+	}
+	if owner.guests != nil {
+		registry.MustRegister(result.guestRequests, result.guestInFlight, &guestCollector{owner: owner})
 	}
 	result.handler = promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 	return result
@@ -63,6 +70,7 @@ type requestObservation struct {
 	endpoint, model, route, outcome string
 	// requestedModel is the client's model field, for logs only; metrics use model.
 	requestedModel string
+	guest          string
 	code           int
 	firstByteSeen  bool
 	bytes          int64
@@ -149,6 +157,9 @@ func (o *requestObservation) finish(request *http.Request) {
 		o.code = http.StatusOK
 	}
 	o.metrics.requests.WithLabelValues(o.endpoint, o.model, o.route, strconv.Itoa(o.code), o.outcome).Inc()
+	if o.guest != "" {
+		o.metrics.guestRequests.WithLabelValues(o.guest, o.model, strconv.Itoa(o.code), o.outcome).Inc()
+	}
 	duration := time.Since(o.started)
 	o.metrics.duration.WithLabelValues(o.endpoint, o.model, o.route).Observe(duration.Seconds())
 	o.metrics.responseBytes.WithLabelValues(o.endpoint, o.model, o.route).Add(float64(o.bytes))
@@ -198,4 +209,16 @@ func (c *discoveryCollector) Collect(ch chan<- prometheus.Metric) {
 	for model, upstream := range snapshot.models {
 		ch <- prometheus.MustNewConstMetric(modelRoute, prometheus.GaugeValue, 1, upstream.config.Name, model)
 	}
+}
+
+var enabledGuestsMetric = prometheus.NewDesc("llm_router_guests", "Number of enabled guest keys loaded from guests_file.", nil, nil)
+
+type guestCollector struct{ owner *Router }
+
+func (c *guestCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- enabledGuestsMetric
+}
+
+func (c *guestCollector) Collect(ch chan<- prometheus.Metric) {
+	ch <- prometheus.MustNewConstMetric(enabledGuestsMetric, prometheus.GaugeValue, float64(c.owner.guests.enabledCount()))
 }
