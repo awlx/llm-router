@@ -10,6 +10,33 @@ import (
 	"github.com/awlx/llm-router/internal/config"
 )
 
+func TestContributorSponsorDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "contributors.json")
+	run := func(op, name string, args ...string) {
+		t.Helper()
+		if err := runAccounts(config.Contributors, append([]string{op, "-file", path, "-name", name}, args...), io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("add", "old", "-models", "a", "-allow-sponsor=false")
+	run("add", "new", "-models", "a")
+	run("update", "old", "-models", "b")
+	run("rotate", "new")
+	check := func(want bool) {
+		t.Helper()
+		cfg, err := config.LoadAccounts(path, config.Contributors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Guests[0].AllowSponsor || cfg.Guests[1].AllowSponsor != want {
+			t.Fatal("unexpected sponsor policy")
+		}
+	}
+	check(true)
+	run("update", "new", "-allow-sponsor=false")
+	check(false)
+}
+
 func TestHubAccountCLI(t *testing.T) {
 	dir := t.TempDir()
 	for _, kind := range []config.AccountKind{config.Users, config.Contributors, config.Sponsors} {

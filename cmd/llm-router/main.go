@@ -64,8 +64,10 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	args := os.Args[1:]
 	outboundOnly := len(args) > 0 && args[0] == "contribute"
+	var quick quickStart
 	if outboundOnly {
 		args = args[1:]
+		quick.flags(flag.CommandLine)
 	}
 	flag.CommandLine.Parse(args)
 	if flag.NArg() != 0 {
@@ -75,14 +77,23 @@ func main() {
 		fmt.Println(version.Version)
 		return
 	}
-	path := *configPath
-	if path == "" {
-		path = os.Getenv("LLM_ROUTER_CONFIG")
+	var cfg config.Config
+	var err error
+	if outboundOnly && quick.requested(flag.CommandLine) {
+		if *configPath != "" {
+			log.Fatal("use either contributor flags or -config, not both")
+		}
+		cfg, err = quick.prepare(os.Stdout)
+	} else {
+		path := *configPath
+		if path == "" {
+			path = os.Getenv("LLM_ROUTER_CONFIG")
+		}
+		if path == "" {
+			log.Fatal("set -config or LLM_ROUTER_CONFIG")
+		}
+		cfg, err = config.Load(path)
 	}
-	if path == "" {
-		log.Fatal("set -config or LLM_ROUTER_CONFIG")
-	}
-	cfg, err := config.Load(path)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -17,8 +17,7 @@ Create a user key for inference and a different key for each contributor:
 
 ```sh
 llm-router users add -file users.json -name sam -models demo -rpm 30 -max-in-flight 2
-llm-router contributors add -file contributors.json -name alice \
-  -models demo -max-in-flight 2 -allow-sponsor
+llm-router contributors add -file contributors.json -name alice -models demo -max-in-flight 2
 ```
 
 Each command prints its key once. Give users and contributors only their own
@@ -51,6 +50,55 @@ The hub rejects guest files, trusted CIDRs, exempt paths, static endpoints
 and `auto_routing`. If configured, `LLM_ROUTER_API_KEY` authorizes only
 `/metrics`, `/health` and `/ready` on loopback. HAProxy blocks these paths.
 Neither the shared key nor a contributor credential authorizes inference.
+
+## One-line onboarding
+
+On a running systemd hub, add one contributor and reload the account files:
+
+```sh
+sudo llm-router contributors add -config /etc/llm-router/config.json -name alice -models demo && sudo systemctl reload llm-router
+```
+
+New contributors can sponsor **one personal user** by default. To opt out,
+add `-allow-sponsor=false` to the add command. Existing accounts keep their
+setting. Use `contributors update -name alice -allow-sponsor=true` with the
+same config and reload to enable an existing account.
+
+Give Alice only the contributor key in private. Publish the hub address
+and approved public key fingerprint through a trusted channel. On Alice's
+machine set `LLM_HUB_KEY` and `LLM_HUB_PIN` in the environment. Use
+`sha256/` followed by the approved digest. Do not auto-accept a fingerprint
+from the network. Run **one** of these commands in a private terminal:
+
+```sh
+llm-router contribute -hub hub.example.org:443 -endpoint http://127.0.0.1:8000 -models demo -name alice
+```
+
+For Docker, use a build with the quick-start flags and a network where
+`model-server` resolves to the local backend. Run as a non-root user:
+
+```sh
+mkdir -p "$HOME/.llm-contributor" && docker run --rm --log-driver none --read-only --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" --network inference -v "$HOME/.llm-contributor:/state" -e LLM_HUB_KEY -e LLM_HUB_PIN llm-router-contributor:local contribute -hub hub.example.org:443 -endpoint http://model-server:8000 -models demo -name alice -state /state
+```
+
+The command verifies the hub, prints the personal inference key **once**
+to stdout and stays connected without an inbound listener. Save that key
+in a password manager. Use it at `https://hub.example.org/v1`, not the
+contributor key. Key creation is local. Access starts only when the hub
+accepts the contributor, a model and a worker. For accounts without
+sponsorship use the config-based flow below without `sponsor_file`.
+
+Use `-models a,b` or `-models '*'` and optionally `-max-in-flight 2`.
+Set `LLM_BACKEND_KEY` only for a backend that needs it (also pass
+`-e LLM_BACKEND_KEY` to Docker). `-ca-file` selects a private CA.
+Do not combine quick-start flags with `-config`.
+
+Keep `-state` outside the repository. It defaults to the OS user config
+directory under `llm-router`. Its `identity/` directory holds `hub.pin`
+and `sponsors.json`, not plaintext keys. Repeat the same command to reuse
+them. To replace a lost personal key, stop the contributor, run
+`llm-router sponsors rotate -file STATE/identity/sponsors.json -name alice`
+and restart. Use a separate state directory for each hub.
 
 ## Connect a contributor
 
@@ -121,7 +169,7 @@ not depend on hub availability.
 
 ## Sponsor one user
 
-The hub administrator must explicitly grant `-allow-sponsor` to the contributor.
+For config-based setup, confirm the contributor has `allow_sponsor=true`.
 On the contributor machine, run:
 
 ```sh

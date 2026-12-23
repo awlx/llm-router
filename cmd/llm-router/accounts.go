@@ -38,7 +38,7 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 			slots = 1
 		}
 		if kind == config.Contributors {
-			fs.BoolVar(&sponsor, "allow-sponsor", false, "allow one live sponsored user")
+			fs.BoolVar(&sponsor, "allow-sponsor", op == "add", "allow one live sponsored user (enabled for new contributors)")
 		}
 		if kind == config.Users {
 			fs.IntVar(&rpm, "rpm", 0, "requests per minute (0 = unlimited)")
@@ -121,7 +121,7 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 		if set["max-request-bytes"] {
 			entry.MaxRequestBytes = limit
 		}
-		if set["allow-sponsor"] {
+		if op == "add" || set["allow-sponsor"] {
 			entry.AllowSponsor = sponsor
 		}
 	case "rotate":
