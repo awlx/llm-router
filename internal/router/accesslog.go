@@ -84,7 +84,11 @@ func logRequest(request *http.Request, o *requestObservation, duration time.Dura
 	clientIP, directIP, forwardedFor := requestAddresses(request, o.trustedProxies)
 	var extra strings.Builder
 	if o.guest != "" {
-		extra.WriteString(" guest=")
+		if o.metrics.hubMode {
+			extra.WriteString(" user=")
+		} else {
+			extra.WriteString(" guest=")
+		}
 		extra.WriteString(strconv.Quote(o.guest))
 	}
 	if o.toolsCanonicalized {

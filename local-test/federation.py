@@ -1,0 +1,138 @@
+"""Local end-to-end smoke test. Requires Go, OpenSSL and HAProxy."""
+
+import contextlib
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "127.0.0.1"
+
+
+def ports():
+    with contextlib.ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(5)]
+        for sock in sockets:
+            sock.bind((HOST, 0))
+        return [sock.getsockname()[1] for sock in sockets]
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def test(directory, stack):
+    api, rpc, public, local, model = ports()
+    binary = directory / "llm-router"
+    subprocess.run(["go", "build", "-o", binary, "./cmd/llm-router"], cwd=ROOT, check=True)
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", f"subjectAltName=IP:{HOST}",
+        "-keyout", "key.pem", "-out", "cert.pem",
+    ], cwd=directory, check=True)
+    cert = directory / "cert.pem"
+    pem = directory / "hub.pem"
+    pem.write_bytes(cert.read_bytes() + (directory / "key.pem").read_bytes())
+    proxy = (ROOT / "examples/haproxy/hub.cfg").read_text()
+    proxy = proxy.replace("bind :443", f"bind {HOST}:{public}").replace("/etc/haproxy/certs/hub.pem", str(pem))
+    proxy = proxy.replace(":9095", f":{rpc}").replace(":1234", f":{api}")
+    proxy = proxy.replace("hub.example.org:443", f"{HOST}:{public}")
+    (directory / "haproxy.cfg").write_text(proxy)
+    subprocess.run(["haproxy", "-c", "-f", "haproxy.cfg"], cwd=directory, check=True)
+
+    def launch(*args, **env):
+        proc = subprocess.Popen(args, cwd=directory, env={**os.environ, **env})
+        stack.callback(stop, proc)
+        return proc
+
+    def add(role, *args):
+        return subprocess.check_output(
+            [binary, role, "add", "-file", role + ".json", "-name", "example", *args],
+            cwd=directory, text=True,
+        ).strip()
+
+    user = add("users", "-models", "demo")
+    node = add("contributors", "-models", "*", "-allow-sponsor")
+    sponsor = add("sponsors")
+    (directory / "hub.json").write_text(json.dumps({
+        "listen": f"{HOST}:{api}",
+        "hub": {"listen": f"{HOST}:{rpc}", "users_file": "users.json",
+                "contributors_file": "contributors.json", "heartbeat_timeout_seconds": 3},
+    }))
+    (directory / "node.json").write_text(json.dumps({
+        "listen": f"{HOST}:{local}", "discovery_interval_seconds": 1,
+        "endpoints": [{"name": "local", "url": f"http://{HOST}:{model}"}],
+        "contributor": {"hub": f"{HOST}:{public}", "ca_file": "cert.pem", "pin_file": "hub.pin", "api_key_env": "TEST_NODE",
+                        "max_in_flight": 1, "offer_models": ["*"], "sponsor_file": "sponsors.json"},
+    }))
+    launch(sys.executable, ROOT / "local-test/mock_model_server.py", str(model), "demo", HOST)
+    launch(binary, "-config", "hub.json")
+    launch("haproxy", "-db", "-f", "haproxy.cfg")
+    context = ssl.create_default_context(cafile=str(cert))
+
+    def request(key, path="/v1/models", body=None):
+        conn = http.client.HTTPSConnection(HOST, public, timeout=4, context=context)
+        headers = {"Host": "hub.example.org", "Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        try:
+            conn.request("GET" if body is None else "POST", path, body, headers)
+            response = conn.getresponse()
+            return response.status, response.read()
+        finally:
+            conn.close()
+
+    def wait_for(status):
+        for _ in range(100):
+            try:
+                if request(sponsor)[0] == status:
+                    return
+            except ConnectionRefusedError:
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"sponsored user did not reach HTTP {status}")
+
+    for _ in range(50):
+        try:
+            if request(None)[0] == 401:
+                break
+        except ConnectionRefusedError:
+            pass
+        time.sleep(0.1)
+    flags = ["-address", f"{HOST}:{public}", "-ca-file", "cert.pem"]
+    pin = subprocess.check_output([binary, "hub", "inspect", *flags], cwd=directory, text=True).strip()
+    subprocess.run([binary, "hub", "enroll", *flags, "-pin", pin, "-file", "hub.pin"], cwd=directory, check=True)
+    # The outbound-only mode must work even if the HTTP port is already occupied.
+    occupied = stack.enter_context(socket.socket())
+    occupied.bind((HOST, local))
+    occupied.listen()
+    contributor = launch(binary, "contribute", "-config", "node.json", TEST_NODE=node)
+    wait_for(200)
+    assert request(None)[0] == request(node)[0] == 401
+    assert request(user, "/metrics")[0] == 403
+    assert [m["id"] for m in json.loads(request(user)[1])["data"]] == ["demo"]
+    for key in (user, sponsor):
+        status, body = request(key, "/v1/chat/completions", '{"model":"demo"}')
+        assert status == 200 and b"ok-from-demo" in body
+    stop(contributor)
+    wait_for(401)
+    assert json.loads(request(user)[1])["data"] == []
+    print("PASS: TLS, HAProxy, gRPC, discovery, named and sponsored inference, disconnect")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup:
+        test(Path(tmp), cleanup)

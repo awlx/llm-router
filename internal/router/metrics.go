@@ -14,6 +14,7 @@ import (
 )
 
 type routerMetrics struct {
+	hubMode            bool
 	handler            http.Handler
 	requests           *prometheus.CounterVec
 	duration           *prometheus.HistogramVec
@@ -67,6 +68,11 @@ func newRouterMetrics(owner *Router) *routerMetrics {
 	}
 	if owner.guests != nil {
 		registry.MustRegister(result.guestRequests, result.guestInFlight, &guestCollector{owner: owner})
+	}
+	if owner.hub != nil {
+		result.hubMode = true
+		result.guestRequests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llm_router_user_requests_total", Help: "Hub inference requests by user."}, []string{"user", "model", "code", "outcome"})
+		registry.MustRegister(result.guestRequests, owner.hub)
 	}
 	result.handler = promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 	return result

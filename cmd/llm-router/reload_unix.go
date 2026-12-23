@@ -26,9 +26,9 @@ func watchGuestReload(ctx context.Context, path string, llmRouter *router.Router
 				return
 			case <-signals:
 				if err := llmRouter.ReloadGuests(); err != nil {
-					log.Printf("guests: reload failed (keeping previous guests): %v", err)
+					log.Printf("access configuration reload failed: %v", err)
 				} else {
-					log.Printf("guests: reloaded %s", path)
+					log.Printf("access configuration reloaded: %s", path)
 				}
 			}
 		}

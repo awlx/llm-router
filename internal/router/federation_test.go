@@ -1,0 +1,233 @@
+package router
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awlx/llm-router/internal/config"
+	pb "github.com/awlx/llm-router/internal/federation"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+)
+
+func account(t *testing.T, kind config.AccountKind, name string, models ...string) (config.GuestConfig, string) {
+	t.Helper()
+	key := kind.Prefix() + "fixture-" + name
+	hash, err := config.HashGuestKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config.GuestConfig{Name: name, AllowedModels: models, KeyPrefix: key[:len(kind.Prefix())+6], KeyHash: hash, MaxInFlight: 1}, key
+}
+
+func waitPool(t *testing.T, ok func() bool) {
+	t.Helper()
+	until := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(until) {
+			t.Fatal("federation state did not converge")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestFederation(t *testing.T) {
+	dir := t.TempDir()
+	user, key := account(t, config.Users, "alice", "m")
+	user.MaxInFlight = 3
+	a, ka := account(t, config.Contributors, "a", "m")
+	a.AllowSponsor = true
+	b, kb := account(t, config.Contributors, "b", "*")
+	sponsor, sk := account(t, config.Sponsors, "operator", "*")
+	cfg := config.Default()
+	cfg.ClientAPIKey = "admin"
+	cfg.Hub = &config.Hub{HeartbeatTimeoutSeconds: 3, UsersFile: filepath.Join(dir, "users.json"), ContributorsFile: filepath.Join(dir, "contributors.json")}
+	save := func(kind config.AccountKind, entries ...config.GuestConfig) {
+		t.Helper()
+		if err := config.SaveAccounts(filepath.Join(dir, string(kind)+".json"), kind, entries); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(config.Users, user)
+	save(config.Contributors, a, b)
+	save(config.Sponsors, sponsor)
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := bufconn.Listen(1 << 20)
+	server := grpc.NewServer()
+	pb.RegisterFederationServer(server, h.hub)
+	go server.Serve(l)
+	defer server.Stop()
+	conn, err := grpc.NewClient("passthrough:///local", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return l.DialContext(ctx) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := pb.NewFederationClient(conn)
+	api := httptest.NewServer(h)
+	defer api.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for _, token := range []string{"", ka, sk, "admin", "sk-lr-dummy"} {
+		if serveWithKey(h, "GET", "/v1/models", token).Code != 401 {
+			t.Fatal("accepted non-user")
+		}
+	}
+	bad, err := client.CheckIn(withToken(ctx, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bad.Recv(); err == nil {
+		t.Fatal("user registered a node")
+	}
+	canceled := make(chan struct{}, 2)
+	join := func(token string, models []string, sponsorFile string) context.CancelFunc {
+		t.Helper()
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer backend" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Forwarded-For") != "" {
+				t.Error("incorrect upstream headers")
+			}
+			if r.URL.Path == "/v1/models" {
+				io.WriteString(w, `{"data":[{"id":"m"},{"id":"other"},{"id":"private"}]}`)
+				return
+			}
+			data, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(data), `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: first\n\n")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				canceled <- struct{}{}
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			w.Write(data)
+		}))
+		t.Cleanup(backend.Close)
+		c := config.Default()
+		c.Contributor = &config.Contributor{OfferModels: models, MaxInFlight: 2, SponsorFile: sponsorFile}
+		c.Endpoints = []config.EndpointConfig{{Name: "local", URL: backend.URL, APIKey: "backend"}}
+		r, err := New(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Discover()
+		child, stop := context.WithCancel(ctx)
+		go r.session(child, client, token)
+		return stop
+	}
+	stopA := join(ka, []string{"*"}, filepath.Join(dir, "sponsors.json"))
+	defer stopA()
+	waitPool(t, func() bool { return h.currentSnapshot().models["m"] != nil })
+	if len(h.currentSnapshot().models) != 1 {
+		t.Fatal("hub allowlist ignored")
+	}
+	const path = "/v1/chat/completions"
+	if got := serveWithKey(h, "POST", path, key); got.Code != 201 || got.Body.String() != `{"model":"m"}` {
+		t.Fatalf("forward: %d %s", got.Code, got.Body)
+	}
+	req, _ := http.NewRequestWithContext(ctx, "POST", api.URL+path, strings.NewReader(`{"model":"m","stream":true}`))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Cookie", "private=fixture")
+	res, err := api.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if line, err := bufio.NewReader(res.Body).ReadString('\n'); err != nil || line != "data: first\n" {
+		t.Fatalf("SSE: %q %v", line, err)
+	}
+	if got := serveWithKey(h, "POST", path, key); got.Code != 429 || got.Header().Get("Retry-After") == "" {
+		t.Fatalf("busy: %d", got.Code)
+	}
+	stopB := join(kb, []string{"m", "other"}, "")
+	defer stopB()
+	waitPool(t, func() bool { return h.currentSnapshot().models["other"] != nil })
+	if len(h.currentSnapshot().models) != 2 || serveWithKey(h, "POST", path, key).Code != 201 {
+		t.Fatal("pool did not use second contributor")
+	}
+	if serveWithKey(h, "GET", "/v1/models/other", key).Code != 403 || serveWithKey(h, "GET", "/v1/models/other", sk).Code != 200 {
+		t.Fatal("user/sponsor scopes")
+	}
+	if serveWithKey(h, "GET", "/metrics", sk).Code != 403 {
+		t.Fatal("sponsor gained admin access")
+	}
+	res.Body.Close()
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream not canceled")
+	}
+	waitPool(t, func() bool { return serveWithKey(h, "GET", "/v1/models", sk).Code == 200 })
+	stopA()
+	waitPool(t, func() bool { return serveWithKey(h, "GET", "/v1/models", sk).Code == 401 })
+	if serveWithKey(h, "POST", path, key).Code != 201 {
+		t.Fatal("disconnect affected another contributor")
+	}
+	b.Disabled = true
+	user.Disabled = true
+	save(config.Users, user)
+	save(config.Contributors, a, b)
+	if err := h.ReloadGuests(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.currentSnapshot().models) != 0 || serveWithKey(h, "GET", "/v1/models", key).Code != 401 {
+		t.Fatal("revocation did not take effect")
+	}
+}
+
+func TestContributorRejectsUnapprovedJob(t *testing.T) {
+	r := &Router{config: config.Default()}
+	r.config.Contributor = &config.Contributor{OfferModels: []string{"m"}}
+	for _, job := range []*pb.Job{
+		{Model: "private", Path: "/v1/responses", Body: []byte(`{"model":"private"}`)},
+		{Model: "m", Path: "/metrics", Body: []byte(`{"model":"m"}`)},
+		{Model: "m", Path: "/v1/responses", Body: []byte(`{"model":"private","model":"m"}`)},
+		{Model: "m", Path: "/v1/responses", Body: []byte(`{"model":"private"}`)},
+	} {
+		var code uint32
+		err := r.execute(context.Background(), func(reply *pb.Reply) error { code = reply.Status; return nil }, job)
+		if err != nil || code != 403 {
+			t.Fatalf("unexpected job result: %d %v", code, err)
+		}
+
+	}
+}
+
+func TestSponsorRequiresLiveApprovedOffer(t *testing.T) {
+	s, token := account(t, config.Sponsors, "operator", "*")
+	salt, digest, err := config.ParseGuestKeyHash(s.KeyHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Router{config: config.Config{Hub: &config.Hub{HeartbeatTimeoutSeconds: 45}}}
+	n := &node{key: &guestEntry{name: "node"}, workers: map[*worker]bool{new(worker): false}, last: time.Now(), models: map[string]bool{"m": true}}
+	h := &hub{router: r, nodes: map[string]*node{"node": n}}
+	if h.sponsored(token) != nil {
+		t.Fatal("accepted sponsor without opt-in")
+	}
+	n.sponsor = &guestEntry{name: "node/operator", salt: salt, digest: digest}
+	if h.sponsored(token) == nil {
+		t.Fatal("missing active sponsor")
+	}
+	n.models = nil
+	if h.sponsored(token) != nil {
+		t.Fatal("accepted sponsor without models")
+	}
+	n.models = map[string]bool{"m": true}
+	n.last = time.Now().Add(-time.Minute)
+	if h.sponsored(token) != nil {
+		t.Fatal("accepted stale sponsor")
+	}
+}

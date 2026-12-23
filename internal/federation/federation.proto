@@ -1,0 +1,44 @@
+syntax = "proto3";
+package federation.v1;
+option go_package = "github.com/awlx/llm-router/internal/federation";
+
+// All RPCs originate at the contributor. A worker handles one job at a time.
+service Federation {
+  rpc CheckIn(stream Offer) returns (stream Lease);
+  rpc Worker(stream Reply) returns (stream Job);
+}
+
+message Offer {
+  repeated string models = 1;
+  uint32 slots = 2;
+  uint32 local_load = 3;
+  bool draining = 4;
+  Sponsor sponsor = 5;
+}
+
+message Sponsor {
+  string name = 1;
+  string key_hash = 2;
+}
+
+message Lease {
+  string session = 1;
+  uint32 slots = 2;
+  uint32 heartbeat_seconds = 3;
+}
+
+message Job {
+  uint64 id = 1;
+  string path = 2;
+  string model = 3;
+  bytes body = 4;
+}
+
+message Reply {
+  uint64 id = 1;
+  uint32 status = 2;
+  bool event_stream = 3;
+  bytes data = 4;
+  bool done = 5;
+  bool failed = 6;
+}

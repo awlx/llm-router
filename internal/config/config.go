@@ -24,10 +24,12 @@ type EndpointConfig struct {
 
 // Config is the router configuration.
 type Config struct {
-	Listen                   string `json:"listen"`
-	DiscoveryIntervalSeconds int    `json:"discovery_interval_seconds"`
-	DiscoveryTimeoutSeconds  int    `json:"discovery_timeout_seconds"`
-	MaxRequestBytes          int64  `json:"max_request_bytes"`
+	Hub                      *Hub         `json:"hub,omitempty"`
+	Contributor              *Contributor `json:"contributor,omitempty"`
+	Listen                   string       `json:"listen"`
+	DiscoveryIntervalSeconds int          `json:"discovery_interval_seconds"`
+	DiscoveryTimeoutSeconds  int          `json:"discovery_timeout_seconds"`
+	MaxRequestBytes          int64        `json:"max_request_bytes"`
 	// ResponseHeaderTimeoutSeconds limits the wait for upstream response headers; streams are not limited.
 	ResponseHeaderTimeoutSeconds int `json:"response_header_timeout_seconds"`
 	// ShutdownTimeoutSeconds limits the wait for open requests and streams on SIGTERM or SIGINT.
@@ -131,7 +133,7 @@ func Load(path string) (Config, error) {
 	if err := decoder.Decode(&config); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
-	if config.Listen == "" || len(config.Endpoints) == 0 {
+	if config.Listen == "" || (len(config.Endpoints) == 0 && config.Hub == nil) {
 		return Config{}, errors.New("listen and at least one endpoint are required")
 	}
 	if config.DiscoveryIntervalSeconds < 1 || config.DiscoveryTimeoutSeconds < 1 || config.MaxRequestBytes < 1024 || config.ResponseHeaderTimeoutSeconds < 1 || config.ShutdownTimeoutSeconds < 1 || config.DiscoveryGraceSeconds < 0 || config.MaxIdleConnsPerHost < 1 {
@@ -150,6 +152,9 @@ func Load(path string) (Config, error) {
 		return Config{}, errors.New("guests_max_in_flight requires guests_file")
 	}
 	config.GuestsFile = strings.TrimSpace(config.GuestsFile)
+	if err := config.validateFederation(); err != nil {
+		return Config{}, err
+	}
 	if len(config.AuthTrustedCIDRs) > 0 {
 		if config.ClientAPIKey == "" && config.GuestsFile == "" {
 			return Config{}, errors.New("auth_trusted_cidrs requires client_api_key or guests_file")

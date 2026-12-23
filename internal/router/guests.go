@@ -16,11 +16,13 @@ const (
 	principalAdmin
 	principalTrusted
 	principalGuest
+	principalUser
 )
 
 type principal struct {
-	kind  principalKind
-	guest *guestEntry
+	kind   principalKind
+	guest  *guestEntry
+	limits *guestManager
 }
 
 func (p principal) guestName() string {
@@ -31,13 +33,14 @@ func (p principal) guestName() string {
 }
 
 func (p principal) allowsModel(model string) bool {
-	if p.kind != principalGuest || p.guest == nil {
+	if p.guest == nil {
 		return true
 	}
 	return p.guest.allowsModel(model)
 }
 
 type guestEntry struct {
+	allowSponsor      bool
 	name              string
 	salt              [16]byte
 	digest            [sha256.Size]byte
@@ -98,6 +101,7 @@ func compileGuests(cfg config.GuestsConfig) ([]*guestEntry, map[string]*guestEnt
 			return nil, nil, err
 		}
 		entry := &guestEntry{
+			allowSponsor:      item.AllowSponsor,
 			name:              item.Name,
 			salt:              salt,
 			digest:            digest,

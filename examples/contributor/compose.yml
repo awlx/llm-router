@@ -1,0 +1,19 @@
+services:
+  contributor:
+    build: ../..
+    image: llm-router-contributor:local
+    command: ["contribute"]
+    user: "${ROUTER_UID:?Set ROUTER_UID}:${ROUTER_GID:?Set ROUTER_GID}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - ./secrets/contributor.env
+    volumes:
+      - ./secrets/config:/etc/llm-router:ro
+    stop_grace_period: 40s
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
