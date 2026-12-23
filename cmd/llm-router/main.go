@@ -64,6 +64,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	args := os.Args[1:]
 	imports := flag.String("import-models", "", "import comma-separated hub models or * (enables local API)")
+	metricsListen := flag.String("metrics-listen", "", "optional metrics-only loopback IP:port for outbound-only contributors")
 	outboundOnly := len(args) > 0 && args[0] == "contribute"
 	var quick quickStart
 	if outboundOnly {
@@ -119,6 +120,20 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	if *metricsListen != "" {
+		if cfg.Contributor == nil {
+			log.Fatal("-metrics-listen requires a contributor")
+		}
+		cfg.Contributor.MetricsListen = *metricsListen
+	}
+	if cfg.Contributor != nil && cfg.Contributor.MetricsListen != "" {
+		if !outboundOnly {
+			log.Fatal("metrics_listen requires outbound-only mode; use /metrics on the local API instead")
+		}
+		if err := config.ValidateMetricsListen(cfg.Contributor.MetricsListen); err != nil {
+			log.Fatal(err)
+		}
+	}
 	llmRouter, err := router.New(cfg)
 	if err != nil {
 		log.Fatal(err)
@@ -145,22 +160,35 @@ func main() {
 		reloadPath = cfg.Contributor.SponsorFile
 	}
 	watchGuestReload(ctx, reloadPath, llmRouter)
+	address := cfg.Listen
+	var handler http.Handler = llmRouter
 	if outboundOnly {
-		log.Printf("llm-router %s contributing without inbound listeners", version.Version)
-		<-ctx.Done()
-		return
+		address = cfg.Contributor.MetricsListen
+		if address == "" {
+			log.Printf("llm-router %s contributing without inbound listeners", version.Version)
+			<-ctx.Done()
+			return
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/metrics" || (req.Method != http.MethodGet && req.Method != http.MethodHead) {
+				http.NotFound(w, req)
+				return
+			}
+			llmRouter.ServeHTTP(w, req)
+		})
+		log.Printf("contributor: metrics only on %s", address)
 	}
 	httpServer := &http.Server{
-		Handler:           llmRouter,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
-	listener, err := net.Listen("tcp", cfg.Listen)
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("llm-router %s listening on %s with %d endpoints", version.Version, cfg.Listen, len(cfg.Endpoints))
+	log.Printf("llm-router %s listening on %s with %d endpoints", version.Version, address, len(cfg.Endpoints))
 	if err := server.Serve(ctx, httpServer, listener, time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

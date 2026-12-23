@@ -138,6 +138,11 @@ func (r *Router) session(parent context.Context, client pb.FederationClient, key
 		first := lease == nil
 		if first {
 			lease = ack
+			metrics := r.metrics.contributor
+			metrics.slots.Set(float64(ack.Slots))
+			metrics.connected.Set(1)
+			defer metrics.connected.Set(0)
+			defer metrics.slots.Set(0)
 			log.Printf("federation: registered %d slots", ack.Slots)
 			for range ack.Slots {
 				workers.Add(1)
@@ -244,7 +249,7 @@ func validJobModel(body []byte, id string) bool {
 	return found && err == nil && end == json.Delim('}') && dec.Decode(new(json.RawMessage)) == io.EOF
 }
 
-func (r *Router) execute(ctx context.Context, send func(*pb.Reply) error, job *pb.Job) error {
+func (r *Router) executeJob(ctx context.Context, send func(*pb.Reply) error, job *pb.Job, up *endpoint) error {
 	c := r.config.Contributor
 	deny := func(code uint32) error {
 		return send(&pb.Reply{Id: job.Id, Status: code, Done: true, Data: []byte(`{"error":{"message":"contributor unavailable","type":"server_error","code":"contributor_unavailable"}}`)})
@@ -258,7 +263,6 @@ func (r *Router) execute(ctx context.Context, send func(*pb.Reply) error, job *p
 	if c.LocalPriority && r.localLoad.Load() > 0 {
 		return deny(429)
 	}
-	up := r.currentSnapshot().models[job.Model]
 	if up == nil {
 		return deny(503)
 	}

@@ -224,6 +224,37 @@ administration or monitoring access. New requests require a current lease,
 a connected worker and at least one accepted model. Access stops when the hub
 detects a disconnect, the offer becomes empty or the lease expires.
 
+## Monitor a contributor
+
+If the local API is running, scrape its existing `/metrics` endpoint.
+For outbound-only mode the default is no listener. To enable a separate
+metrics-only listener, set `contributor.metrics_listen` to `127.0.0.1:9096`
+or use the CLI:
+
+```sh
+llm-router contribute -config config.json -metrics-listen 127.0.0.1:9096
+```
+
+Only literal loopback addresses are accepted. The listener serves only
+`GET` and `HEAD` on `/metrics` and uses the router's normal authentication
+rules. Without authentication any local process can read the metrics.
+Container loopback is inside the container. Do not publish the port.
+Do not combine this option with imports or the regular HTTP listener.
+
+Expand **Contributor** in the [router dashboard](grafana-dashboard.json).
+`llm_router_contributor_connected` indicates an active lease. `slots` is
+the negotiated limit, not a count of idle workers. Both drop to zero at
+disconnect. The latency panels require 20 observations per rate window.
+
+- `llm_router_contributor_requests_total` counts incoming hub jobs only.
+  Outcomes are `completed`, `rejected` (4xx), `upstream_error` (5xx),
+  `aborted` and `canceled`. Code `0` means no status was sent.
+- Request and response bytes count payload data, not gRPC framing.
+  First-byte timing starts at job receipt and excludes error responses.
+- `llm_router_requests_total` still counts local HTTP requests, including
+  imported models with `endpoint="hub"`. Do not add the central hub's
+  request totals to contributor totals for the same traffic.
+
 ## Operate the hub
 
 ```sh

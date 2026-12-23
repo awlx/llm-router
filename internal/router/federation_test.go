@@ -161,6 +161,26 @@ func TestFederation(t *testing.T) {
 	if line, err := bufio.NewReader(res.Body).ReadString('\n'); err != nil || line != "data: first\n" {
 		t.Fatalf("SSE: %q %v", line, err)
 	}
+	waitPool(t, func() bool {
+		return strings.Contains(scrapeRouterMetrics(t, local), `llm_router_contributor_response_bytes_total{endpoint="local",model="m",route="/v1/chat/completions"} 26`+"\n")
+	})
+	metrics := scrapeRouterMetrics(t, local)
+	for _, sample := range []string{
+		`llm_router_contributor_connected 1`,
+		`llm_router_contributor_slots 1`,
+		`llm_router_contributor_in_flight{endpoint="local",model="m"} 1`,
+		`llm_router_contributor_requests_total{code="201",endpoint="local",model="m",outcome="completed",route="/v1/chat/completions"} 1`,
+		`llm_router_contributor_request_duration_seconds_count{endpoint="local",model="m",route="/v1/chat/completions"} 1`,
+		`llm_router_contributor_time_to_first_byte_seconds_count{endpoint="local",model="m",route="/v1/chat/completions"} 2`,
+		`llm_router_contributor_request_bytes_total{endpoint="local",model="m",route="/v1/chat/completions"} 40`,
+	} {
+		if !strings.Contains(metrics, sample+"\n") {
+			t.Errorf("missing contributor metric %s", sample)
+		}
+	}
+	if strings.Contains(metrics, "llm_router_requests_total{") {
+		t.Fatal("hub jobs counted as local requests")
+	}
 	if got := serveWithKey(h, "POST", path, key); got.Code != 429 || got.Header().Get("Retry-After") == "" {
 		t.Fatalf("busy: %d", got.Code)
 	}
@@ -253,6 +273,21 @@ func TestFederation(t *testing.T) {
 	stopA()
 	waitPool(t, func() bool { return serveWithKey(h, "GET", "/v1/models", sk).Code == 401 })
 	waitPool(t, func() bool { return local.catalog() == nil })
+	metrics = scrapeRouterMetrics(t, local)
+	for _, sample := range []string{
+		`llm_router_contributor_connected 0`,
+		`llm_router_contributor_slots 0`,
+		`llm_router_contributor_in_flight{endpoint="local",model="m"} 0`,
+		`llm_router_contributor_requests_total{code="200",endpoint="local",model="m",outcome="canceled",route="/v1/chat/completions"} 1`,
+		`llm_router_requests_total{code="201",endpoint="hub",model="hub/other",outcome="completed",route="/v1/chat/completions"} 2`,
+	} {
+		if !strings.Contains(metrics, sample+"\n") {
+			t.Errorf("missing metric after disconnect: %s", sample)
+		}
+	}
+	if strings.Contains(metrics, `llm_router_contributor_requests_total{code="201",endpoint="hub"`) {
+		t.Fatal("import counted as incoming hub job")
+	}
 	localOnly.Store(true)
 	if got := imported(`{"model":"m"}`); got.Code != 201 {
 		t.Fatal("local inference failed after hub disconnect")
@@ -275,6 +310,7 @@ func TestFederation(t *testing.T) {
 func TestContributorRejectsUnapprovedJob(t *testing.T) {
 	r := &Router{config: config.Default()}
 	r.config.Contributor = &config.Contributor{OfferModels: []string{"m"}}
+	r.metrics = newRouterMetrics(r)
 	for _, job := range []*pb.Job{
 		{Model: "private", Path: "/v1/responses", Body: []byte(`{"model":"private"}`)},
 		{Model: "m", Path: "/metrics", Body: []byte(`{"model":"m"}`)},
@@ -287,6 +323,10 @@ func TestContributorRejectsUnapprovedJob(t *testing.T) {
 			t.Fatalf("unexpected job result: %d %v", code, err)
 		}
 
+	}
+	metrics := scrapeRouterMetrics(t, r)
+	if strings.Contains(metrics, "private") || !strings.Contains(metrics, `llm_router_contributor_requests_total{code="403",endpoint="",model="",outcome="rejected",route="/v1/responses"} 3`) {
+		t.Fatal("unbounded or missing rejected job metrics")
 	}
 }
 

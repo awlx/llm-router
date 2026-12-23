@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,6 +47,7 @@ type Hub struct {
 }
 
 type Contributor struct {
+	MetricsListen string   `json:"metrics_listen,omitempty"`
 	ImportModels  []string `json:"import_models,omitempty"`
 	ImportPrefix  string   `json:"import_prefix,omitempty"`
 	PreferLocal   *bool    `json:"prefer_local,omitempty"`
@@ -57,6 +59,17 @@ type Contributor struct {
 	OfferModels   []string `json:"offer_models"`
 	MaxInFlight   int      `json:"max_in_flight"`
 	LocalPriority bool     `json:"local_priority,omitempty"`
+}
+
+func ValidateMetricsListen(address string) error {
+	if address == "" {
+		return nil
+	}
+	addr, err := netip.ParseAddrPort(address)
+	if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+		return errors.New("metrics_listen requires a loopback IP and port, for example 127.0.0.1:9096")
+	}
+	return nil
 }
 
 func (c *Config) validateFederation() error {
@@ -90,6 +103,9 @@ func (c *Config) validateFederation() error {
 		}
 	}
 	if n := c.Contributor; n != nil {
+		if err := ValidateMetricsListen(n.MetricsListen); err != nil {
+			return err
+		}
 		if err := c.ValidateImports(); err != nil {
 			return err
 		}

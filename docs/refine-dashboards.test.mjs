@@ -126,6 +126,15 @@ for (const file of files) {
       assert(charts.slice(0, 3).every(panel => panel.gridPos.h === 3 && panel.options.colorMode === 'value'));
     }
     if (dashboard.uid === 'llm-router-telemetry') {
+      const row = source.panels.find(panel => panel.title === 'Contributor');
+      assert(row?.collapsed);
+      const queries = row.panels.flatMap(panel => panel.targets.map(target => target.expr));
+      for (const metric of ['connected', 'slots', 'in_flight', 'requests_total', 'request_duration_seconds_bucket', 'time_to_first_byte_seconds_bucket', 'request_bytes_total', 'response_bytes_total']) {
+        assert(queries.some(expr => expr.includes(`llm_router_contributor_${metric}{`)), metric);
+      }
+      const older = structuredClone(source);
+      older.panels = older.panels.filter(panel => panel.title !== 'Contributor');
+      assert.deepEqual(refineDashboard(older).panels.at(-1), row);
       const repeated = dashboard.panels.filter(panel => panel.type === 'row' && panel.repeat === 'model');
       assert.deepEqual(repeated.map(panel => panel.title), ['Latency - $model', 'Payloads - $model']);
       for (const heatmap of charts.filter(panel => panel.type === 'heatmap')) {
@@ -208,6 +217,9 @@ function exporterMetrics() {
   const shared = source.match(/labels := \[\]string\{([^}]*)\}/)[1];
   const parse = list => list.match(/"([^"]+)"/g)?.map(item => item.slice(1, -1)) || [];
   const metrics = new Map();
+  for (const [, name] of source.matchAll(/prometheus\.NewGauge\(prometheus\.GaugeOpts\{Name: "(\w+)"/g)) {
+    metrics.set(name, new Set());
+  }
   for (const [, kind, name, labels] of source.matchAll(/prometheus\.New(Counter|Gauge|Histogram)Vec\(prometheus\.\w+Opts\{Name: "(\w+)".*?\}, (labels|\[\]string\{[^}]*\})\)/g)) {
     const set = new Set(parse(labels === 'labels' ? shared : labels));
     metrics.set(name, set);
