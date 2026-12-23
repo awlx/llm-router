@@ -63,6 +63,7 @@ func main() {
 	configPath := flag.String("config", "", "path to the JSON config file (default: $LLM_ROUTER_CONFIG)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	args := os.Args[1:]
+	imports := flag.String("import-models", "", "import comma-separated hub models or * (enables local API)")
 	outboundOnly := len(args) > 0 && args[0] == "contribute"
 	var quick quickStart
 	if outboundOnly {
@@ -99,6 +100,24 @@ func main() {
 	}
 	if outboundOnly && cfg.Contributor == nil {
 		log.Fatal("contribute requires a contributor configuration")
+	}
+	if *imports != "" {
+		if cfg.Contributor == nil {
+			log.Fatal("-import-models requires a contributor")
+		}
+		cfg.Contributor.ImportModels, err = parseModelsCSV(*imports)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	if cfg.Contributor != nil && len(cfg.Contributor.ImportModels) > 0 {
+		if outboundOnly {
+			cfg.Listen = "127.0.0.1:1234"
+			outboundOnly = false
+		}
+		if err := cfg.ValidateImports(); err != nil {
+			log.Fatal(err)
+		}
 	}
 	llmRouter, err := router.New(cfg)
 	if err != nil {

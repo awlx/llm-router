@@ -6,6 +6,8 @@ option go_package = "github.com/awlx/llm-router/internal/federation";
 service Federation {
   rpc CheckIn(stream Offer) returns (stream Lease);
   rpc Worker(stream Reply) returns (stream Job);
+  // The first frame names the model and path. Subsequent frames carry only body bytes.
+  rpc Import(stream Job) returns (stream Reply);
 }
 
 message Offer {
@@ -14,6 +16,7 @@ message Offer {
   uint32 local_load = 3;
   bool draining = 4;
   Sponsor sponsor = 5;
+  bool want_imports = 6;
 }
 
 message Sponsor {
@@ -25,6 +28,8 @@ message Lease {
   string session = 1;
   uint32 slots = 2;
   uint32 heartbeat_seconds = 3;
+  string import_token = 4;
+  repeated string import_models = 5;
 }
 
 message Job {
@@ -32,6 +37,8 @@ message Job {
   string path = 2;
   string model = 3;
   bytes body = 4;
+  string conversation_id = 5;
+  bool last = 6;
 }
 
 message Reply {

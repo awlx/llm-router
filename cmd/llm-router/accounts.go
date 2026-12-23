@@ -32,10 +32,14 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 	if op == "add" || op == "update" {
 		if kind != config.Sponsors {
 			fs.StringVar(&models, "models", "", "comma-separated model IDs or *")
-			fs.IntVar(&slots, "max-in-flight", 1, "concurrent slots")
+			defaultSlots := 1
+			if kind == config.Contributors {
+				defaultSlots = 2
+			}
+			fs.IntVar(&slots, "max-in-flight", defaultSlots, "concurrent slots")
 		} else {
 			models = "*"
-			slots = 1
+			slots = config.SponsorSlots
 		}
 		if kind == config.Contributors {
 			fs.BoolVar(&sponsor, "allow-sponsor", op == "add", "allow one live sponsored user (enabled for new contributors)")

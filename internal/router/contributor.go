@@ -34,6 +34,7 @@ func (r *Router) offer() *pb.Offer {
 		}
 	}
 	msg.Sponsor = r.sponsor.Load()
+	msg.WantImports = len(c.ImportModels) > 0 && (c.SponsorFile == "" || msg.Sponsor != nil)
 	if c.LocalPriority && msg.LocalLoad > 0 {
 		msg.Draining = true
 	}
@@ -106,6 +107,7 @@ func (r *Router) contribute(ctx context.Context, client pb.FederationClient, key
 }
 
 func (r *Router) session(parent context.Context, client pb.FederationClient, key string) error {
+	defer r.imports.Store(nil)
 	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
 	defer workers.Wait()
@@ -133,7 +135,8 @@ func (r *Router) session(parent context.Context, client pb.FederationClient, key
 		if ack.Session == "" || ack.Slots == 0 || int(ack.Slots) > r.config.Contributor.MaxInFlight || ack.HeartbeatSeconds < 1 || ack.HeartbeatSeconds > 200 {
 			return errors.New("invalid hub lease")
 		}
-		if lease == nil {
+		first := lease == nil
+		if first {
 			lease = ack
 			log.Printf("federation: registered %d slots", ack.Slots)
 			for range ack.Slots {
@@ -158,7 +161,11 @@ func (r *Router) session(parent context.Context, client pb.FederationClient, key
 			return errors.New("hub lease changed")
 		}
 		interval := time.Duration(ack.HeartbeatSeconds) * time.Second
+		r.updateImports(ctx, client, ack)
 		timeout = 2 * interval
+		if first && len(r.config.Contributor.ImportModels) > 0 {
+			interval = time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

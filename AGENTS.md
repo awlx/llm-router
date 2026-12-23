@@ -9,7 +9,7 @@ image includes these commands.
 
 - Confirm the hub `host:port`, the approved TLS public key fingerprint,
   the local model API URL, the exact model IDs to share and the slot limit.
-  Start with one slot. Get approval before sharing all models.
+  Confirm the offered capacity. Get approval before sharing all models.
 - The hub and the selected inference provider can read prompts and answers.
   Use a backend isolated from private data, tools and stored conversations.
   Do not expose a private network or give the hub direct backend access.
@@ -31,6 +31,15 @@ stdout: the first run prints the personal inference key once. For Docker
 use `--log-driver none` and a dedicated writable state mount. Keep the
 same mount on restart. Do not replace an existing identity automatically.
 For multiple backends or accounts without sponsorship use the setup below.
+
+## Optional local imports
+
+Only enable imports with the operator's approval. See [Import hub models](docs/federation.md#import-hub-models).
+Keep the normal local router command and base URL for existing clients.
+Use `hub/` names for remote inference. Never switch private traffic to a
+remote model automatically. `contribute` with imports opens a loopback API;
+without imports it remains outbound-only. The Compose example below is
+outbound-only. Its container loopback is not the host loopback.
 
 ## Docker Compose
 

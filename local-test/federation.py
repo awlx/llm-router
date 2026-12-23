@@ -19,7 +19,7 @@ HOST = "127.0.0.1"
 
 def ports():
     with contextlib.ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(5)]
+        sockets = [stack.enter_context(socket.socket()) for _ in range(6)]
         for sock in sockets:
             sock.bind((HOST, 0))
         return [sock.getsockname()[1] for sock in sockets]
@@ -36,7 +36,7 @@ def stop(proc):
 
 
 def test(directory, stack):
-    api, rpc, public, local, model = ports()
+    api, rpc, public, local, model, second = ports()
     binary = directory / "llm-router"
     subprocess.run(["go", "build", "-o", binary, "./cmd/llm-router"], cwd=ROOT, check=True)
     subprocess.run([
@@ -55,18 +55,19 @@ def test(directory, stack):
     subprocess.run(["haproxy", "-c", "-f", "haproxy.cfg"], cwd=directory, check=True)
 
     def launch(*args, **env):
-        proc = subprocess.Popen(args, cwd=directory, env={**os.environ, **env})
+        proc = subprocess.Popen(args, cwd=directory, env={**os.environ, **env}, stdout=subprocess.DEVNULL)
         stack.callback(stop, proc)
         return proc
 
-    def add(role, *args):
+    def add(role, *args, name="example"):
         return subprocess.check_output(
-            [binary, role, "add", "-file", role + ".json", "-name", "example", *args],
+            [binary, role, "add", "-file", role + ".json", "-name", name, *args],
             cwd=directory, text=True,
         ).strip()
 
     user = add("users", "-models", "demo")
     node = add("contributors", "-models", "*")
+    peer = add("contributors", "-models", "remote", name="peer")
     sponsor = add("sponsors")
     (directory / "hub.json").write_text(json.dumps({
         "listen": f"{HOST}:{api}",
@@ -79,7 +80,17 @@ def test(directory, stack):
         "contributor": {"hub": f"{HOST}:{public}", "ca_file": "cert.pem", "pin_file": "hub.pin", "api_key_env": "TEST_NODE",
                         "max_in_flight": 1, "offer_models": ["*"], "sponsor_file": "sponsors.json"},
     }))
-    launch(sys.executable, ROOT / "local-test/mock_model_server.py", str(model), "demo", HOST)
+    def start_model(port, name):
+        launch(sys.executable, ROOT / "local-test/mock_model_server.py", str(port), name, HOST)
+        for _ in range(50):
+            try:
+                with socket.create_connection((HOST, port), timeout=1):
+                    return
+            except ConnectionRefusedError:
+                time.sleep(0.1)
+        raise RuntimeError("model did not start")
+
+    start_model(model, "demo")
     launch(binary, "-config", "hub.json")
     launch("haproxy", "-db", "-f", "haproxy.cfg")
     context = ssl.create_default_context(cafile=str(cert))
@@ -146,7 +157,31 @@ def test(directory, stack):
         stop(proc)
         assert proc.stdout.read() == b"", "unexpected additional key output"
         wait_for(401)
-    print("PASS: TLS, HAProxy, gRPC, discovery, named and sponsored inference, disconnect, quick start and restart")
+    occupied.close()
+    start_model(second, "remote")
+    launch(binary, "contribute", "-hub", f"{HOST}:{public}", "-endpoint", f"http://{HOST}:{second}",
+           "-name", "peer", "-models", "remote", "-state", "peer", "-ca-file", "cert.pem",
+           LLM_HUB_KEY=peer, LLM_HUB_PIN=pin)
+    launch(binary, "-config", "node.json", "-import-models", "*", TEST_NODE=node)
+    for _ in range(100):
+        try:
+            conn = http.client.HTTPConnection(HOST, local, timeout=4)
+            conn.request("GET", "/v1/models")
+            ids = sorted(m["id"] for m in json.loads(conn.getresponse().read())["data"])
+            conn.close()
+            if ids == ["demo", "hub/remote"]:
+                break
+        except ConnectionRefusedError:
+            pass
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("imported model missing from local API")
+    conn = http.client.HTTPConnection(HOST, local, timeout=5)
+    conn.request("POST", "/v1/chat/completions", '{"model":"hub/remote"}')
+    response = conn.getresponse()
+    assert response.status == 200 and b"ok-from-remote" in response.read()
+    conn.close()
+    print("PASS: TLS, HAProxy, gRPC, discovery, sponsored inference, disconnect, restart and model import")
 
 
 if __name__ == "__main__":

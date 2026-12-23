@@ -151,7 +151,7 @@ key. Add `contributor` to the normal router configuration, for example:
 }
 ```
 
-Start `llm-router contribute -config config.json`. This opens **no inbound
+Without imports, `llm-router contribute -config config.json` opens **no inbound
 listener** and ignores `listen`. To also serve the normal local API, run
 `llm-router -config config.json` instead. Keep the process running.
 It owns the connection and retries after disconnects. Local routing does
@@ -167,6 +167,46 @@ not depend on hub availability.
   authorization and cookies stay at the hub. Local upstream credentials
   stay at the contributor.
 
+## Import hub models
+
+Imports are off by default. To keep your existing client base URL, add these
+fields to the existing `contributor` object and restart the local router:
+
+```json
+{
+  "import_models": ["*"],
+  "import_prefix": "hub/",
+  "prefer_local": true
+}
+```
+
+Run the normal `llm-router -config config.json` command. For a subset, set
+`import_models` to the exact unprefixed IDs, for example `["demo","org/large"]`.
+The CLI override is `-import-models demo,org/large`. With imports enabled,
+the `contribute` subcommand starts an API on `127.0.0.1:1234` only. This
+lets **all local processes** use the account if client authentication is off.
+Use the normal authenticated router for shared hosts. A non-loopback
+listener requires a client key or a guest file.
+
+- Select `hub/demo` in the local model list. Only that explicit choice sends
+  the request to the hub. The remote server receives `demo`. Its response
+  keeps its original model name. Do not send private prompts.
+- By default a local `demo` hides `hub/demo`. Set `prefer_local` to `false`
+  to list both. Unprefixed names never fall back to the hub. Reserve the
+  import prefix for remote models. Local `auto` never uses imports.
+- Local guests require the **exact** prefixed name. A wildcard does not
+  include imports. Guest limits still apply. Imported models are not offered
+  back to the hub, and the hub excludes the caller from dispatch.
+- The hub must allow sponsorship. The contributor must have a live worker
+  and share a model. The hub supplies an in-memory credential scoped to
+  the current session. No personal API key is required in the config.
+  Imports and direct sponsored calls share **two concurrent requests per
+  contributor**. This limit is separate from the number of slots offered.
+- The model list updates at check-in. On disconnect, the router removes
+  imports and continues serving local models. An older hub will return no
+  imports. Update the hub and allow `POST /federation.v1.Federation/Import`
+  on the same HTTP/2 backend as `CheckIn` and `Worker`.
+
 ## Sponsor one user
 
 For config-based setup, confirm the contributor has `allow_sponsor=true`.
@@ -179,7 +219,7 @@ llm-router sponsors add -file sponsors.json -name operator
 Give this separate key to the named user. Add `"sponsor_file": "sponsors.json"`
 inside `contributor` and restart the contributor. Only the name and salted
 verifier travel over the control stream. The hub does not persist them.
-The user can request any hub model, one request at a time. This grants no
+The user can request any hub model, up to two requests at a time. This grants no
 administration or monitoring access. New requests require a current lease,
 a connected worker and at least one accepted model. Access stops when the hub
 detects a disconnect, the offer becomes empty or the lease expires.

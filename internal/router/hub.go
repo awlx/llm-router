@@ -38,7 +38,7 @@ func (r *Router) StartFederation(ctx context.Context, stop context.CancelFunc) (
 		if err != nil {
 			return nil, err
 		}
-		s := grpc.NewServer(grpc.MaxRecvMsgSize(128<<10), grpc.MaxConcurrentStreams(config.MaxSlots+1))
+		s := grpc.NewServer(grpc.MaxRecvMsgSize(128<<10), grpc.MaxConcurrentStreams(config.MaxSlots+1+config.SponsorSlots))
 		pb.RegisterFederationServer(s, r.hub)
 		go func() {
 			if err := s.Serve(ln); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
@@ -62,6 +62,8 @@ type node struct {
 	sponsor              *guestEntry
 	key                  *guestEntry
 	session              string
+	importToken          string
+	wantImports          bool
 	stop                 chan struct{}
 	models               map[string]bool
 	workers              map[*worker]bool // true while reserved
@@ -155,7 +157,7 @@ func (h *hub) register(token string) (*node, error) {
 	if !strings.HasPrefix(token, config.Contributors.Prefix()) || len(token) > 128 {
 		return nil, status.Error(codes.Unauthenticated, "invalid contributor credential")
 	}
-	var nonce [32]byte
+	var nonce [64]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
@@ -168,7 +170,7 @@ func (h *hub) register(token string) (*node, error) {
 		if h.nodes[key.name] != nil {
 			return nil, status.Error(codes.AlreadyExists, "contributor already connected")
 		}
-		n := &node{key: key, session: hex.EncodeToString(nonce[:]), workers: map[*worker]bool{}, stop: make(chan struct{})}
+		n := &node{key: key, session: hex.EncodeToString(nonce[:32]), importToken: hex.EncodeToString(nonce[32:]), workers: map[*worker]bool{}, stop: make(chan struct{})}
 		h.nodes[key.name] = n
 		return n, nil
 	}
@@ -229,17 +231,19 @@ func (h *hub) CheckIn(stream pb.Federation_CheckInServer) error {
 				if err != nil || config.ValidateGuestName(s.Name) != nil {
 					return status.Error(codes.InvalidArgument, "invalid sponsor")
 				}
-				sponsor = &guestEntry{name: n.key.name + "/" + s.Name, salt: salt, digest: digest, allowAll: true, maxInFlight: 1}
+				sponsor = &guestEntry{name: n.key.name + "/" + s.Name, salt: salt, digest: digest, allowAll: true, maxInFlight: config.SponsorSlots}
 			}
 			h.mu.Lock()
 			n.sponsor = sponsor
+			n.wantImports = offer.WantImports && n.key.allowSponsor
 			n.slots, n.local, n.last = slots, int(offer.LocalLoad), time.Now()
 			if !reflect.DeepEqual(models, n.models) {
 				n.models = models
 				h.publish()
 			}
-			h.mu.Unlock()
 			ack := &pb.Lease{Session: n.session, Slots: uint32(slots), HeartbeatSeconds: uint32(timeout / time.Second / 3)}
+			h.fillImports(n, ack)
+			h.mu.Unlock()
 			sent := make(chan error, 1)
 			go func() { sent <- stream.Send(ack) }()
 			select {
@@ -387,12 +391,18 @@ func (h *hub) prefer(n, other *node, affinity string) bool {
 	return n.lastPick < other.lastPick
 }
 
-func (h *hub) reserve(d *dispatch, affinity string) (*worker, string) {
+func (h *hub) reserve(d *dispatch, affinity string, source *node) (*worker, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var best *node
 	var selected *worker
+	if source != nil && !h.canImport(source) {
+		return nil, ""
+	}
 	for _, n := range h.nodes {
+		if n == source {
+			continue
+		}
 		if !n.models[d.job.Model] || n.active >= n.slots || time.Since(n.last) > time.Duration(h.router.config.Hub.HeartbeatTimeoutSeconds)*time.Second {
 			continue
 		}
@@ -418,7 +428,7 @@ func (h *hub) reserve(d *dispatch, affinity string) (*worker, string) {
 	return selected, best.key.name
 }
 
-func (h *hub) forward(writer http.ResponseWriter, req *http.Request, model string, body []byte, scope string, o *requestObservation) {
+func (h *hub) forward(writer http.ResponseWriter, req *http.Request, model string, body []byte, scope string, o *requestObservation, source *node) {
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
 	d := &dispatch{ctx: ctx, job: &pb.Job{Path: req.URL.Path, Model: model, Body: body}, replies: make(chan *pb.Reply)}
@@ -426,7 +436,7 @@ func (h *hub) forward(writer http.ResponseWriter, req *http.Request, model strin
 	if id := req.Header.Get(conversationHeader); conversationID.MatchString(id) {
 		affinity = scope + "\x00" + model + "\x00" + id
 	}
-	w, name := h.reserve(d, affinity)
+	w, name := h.reserve(d, affinity, source)
 	o.model = model
 	if w == nil {
 		o.outcome = "concurrency_limited"

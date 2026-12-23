@@ -11,6 +11,32 @@ import (
 
 const MaxSlots = 128
 
+// SponsorSlots is the shared inference budget per contributor, not its offered capacity.
+const SponsorSlots = 2
+
+func (c *Config) ValidateImports() error {
+	n := c.Contributor
+	if n == nil || len(n.ImportModels) == 0 {
+		return nil
+	}
+	if n.ImportPrefix == "" {
+		n.ImportPrefix = "hub/"
+	}
+	if !strings.HasSuffix(n.ImportPrefix, "/") || ValidateGuestName(strings.TrimSuffix(n.ImportPrefix, "/")) != nil {
+		return errors.New("import_prefix must be one namespace ending in /")
+	}
+	host, _, err := net.SplitHostPort(c.Listen)
+	if err != nil || (!net.ParseIP(host).IsLoopback() && c.ClientAPIKey == "" && c.GuestsFile == "") {
+		return errors.New("import_models requires loopback or local client authentication")
+	}
+	for _, id := range n.ImportModels {
+		if id == "" || id != strings.TrimSpace(id) || id == AutoModel || (id == "*" && len(n.ImportModels) != 1) {
+			return errors.New("import_models must be [\"*\"] or exact remote model IDs")
+		}
+	}
+	return nil
+}
+
 type Hub struct {
 	UsersFile               string `json:"users_file"`
 	Listen                  string `json:"listen"`
@@ -20,6 +46,9 @@ type Hub struct {
 }
 
 type Contributor struct {
+	ImportModels  []string `json:"import_models,omitempty"`
+	ImportPrefix  string   `json:"import_prefix,omitempty"`
+	PreferLocal   *bool    `json:"prefer_local,omitempty"`
 	PinFile       string   `json:"pin_file"`
 	CAFile        string   `json:"ca_file,omitempty"`
 	SponsorFile   string   `json:"sponsor_file,omitempty"`
@@ -61,6 +90,9 @@ func (c *Config) validateFederation() error {
 		}
 	}
 	if n := c.Contributor; n != nil {
+		if err := c.ValidateImports(); err != nil {
+			return err
+		}
 		if strings.TrimSpace(n.PinFile) == "" {
 			return errors.New("contributor requires pin_file; use llm-router hub enroll")
 		}
