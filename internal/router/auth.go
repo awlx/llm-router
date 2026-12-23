@@ -4,6 +4,8 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
+
+	"github.com/awlx/llm-router/internal/config"
 )
 
 type authResult int
@@ -20,6 +22,31 @@ func isAdminPath(path string) bool {
 
 // authenticate verifies client credentials, guest keys, exempt paths and trusted CIDRs.
 func (r *Router) authenticate(request *http.Request) (principal, authResult) {
+	token, hasBearer := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
+	if r.hub != nil {
+		if !hasBearer || len(request.Header.Values("Authorization")) != 1 {
+			return principal{}, authUnauthorized
+		}
+		if isAdminPath(request.URL.Path) && r.config.ClientAPIKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(r.config.ClientAPIKey)) == 1 {
+			return principal{kind: principalAdmin}, authAllowed
+		}
+		if len(token) > 128 {
+			return principal{}, authUnauthorized
+		}
+		var user *guestEntry
+		if strings.HasPrefix(token, config.Users.Prefix()) {
+			user, _ = r.users.authenticate(token)
+		} else if strings.HasPrefix(token, config.Sponsors.Prefix()) {
+			user = r.hub.sponsored(token)
+		}
+		if user != nil {
+			if isAdminPath(request.URL.Path) {
+				return principal{}, authForbidden
+			}
+			return principal{kind: principalUser, guest: user, limits: r.users}, authAllowed
+		}
+		return principal{}, authUnauthorized
+	}
 	if r.config.ClientAPIKey == "" && r.guests == nil {
 		return principal{kind: principalOpen}, authAllowed
 	}
@@ -28,7 +55,6 @@ func (r *Router) authenticate(request *http.Request) (principal, authResult) {
 			return principal{kind: principalOpen}, authAllowed
 		}
 	}
-	token, hasBearer := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
 	if hasBearer && token != "" {
 		if r.config.ClientAPIKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(r.config.ClientAPIKey)) == 1 {
 			return principal{kind: principalAdmin}, authAllowed
@@ -39,7 +65,7 @@ func (r *Router) authenticate(request *http.Request) (principal, authResult) {
 				if isAdminPath(request.URL.Path) {
 					return principal{kind: principalGuest, guest: entry}, authForbidden
 				}
-				return principal{kind: principalGuest, guest: entry}, authAllowed
+				return principal{kind: principalGuest, guest: entry, limits: r.guests}, authAllowed
 			}
 			if matchedDisabled {
 				return principal{}, authUnauthorized

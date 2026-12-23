@@ -37,6 +37,7 @@ type GuestsConfig struct {
 
 // GuestConfig describes one named guest API key and its limits.
 type GuestConfig struct {
+	AllowSponsor      bool     `json:"allow_sponsor,omitempty"`
 	Name              string   `json:"name"`
 	KeyHash           string   `json:"key_hash"`
 	KeyPrefix         string   `json:"key_prefix,omitempty"`
@@ -211,7 +212,10 @@ func SaveGuests(path string, cfg GuestsConfig) error {
 		return err
 	}
 	encoded = append(encoded, '\n')
+	return saveKeyFile(path, encoded)
+}
 
+func saveKeyFile(path string, encoded []byte) error {
 	mode := os.FileMode(0o600)
 	existing, statErr := os.Stat(path)
 	if statErr == nil {

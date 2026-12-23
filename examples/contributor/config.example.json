@@ -1,0 +1,15 @@
+{
+  "endpoints": [
+    {
+      "name": "local",
+      "url": "http://model-server:8000"
+    }
+  ],
+  "contributor": {
+    "hub": "hub.example.org:443",
+    "api_key_env": "LLM_HUB_KEY",
+    "pin_file": "/etc/llm-router/hub.pin",
+    "offer_models": ["demo"],
+    "max_in_flight": 1
+  }
+}

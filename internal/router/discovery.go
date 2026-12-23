@@ -32,6 +32,9 @@ func (r *Router) withMetadata(id string, raw json.RawMessage) json.RawMessage {
 
 // Discover queries all endpoints once and replaces the routing table.
 func (r *Router) Discover() {
+	if r.hub != nil {
+		return
+	}
 	type result struct {
 		endpoint  *endpoint
 		documents map[string]json.RawMessage

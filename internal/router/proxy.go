@@ -42,6 +42,9 @@ func readModel(request *http.Request, maxBytes int64) (string, []byte, error) {
 }
 
 func callerAuthScope(request *http.Request, caller principal) string {
+	if caller.kind == principalUser {
+		return "user:" + caller.guest.name
+	}
 	if caller.kind == principalGuest && caller.guest != nil {
 		return "guest:" + caller.guest.name
 	}
@@ -63,14 +66,14 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 	observation.guest = caller.guestName()
 	defer observation.finish(request)
 	maxBytes := r.config.MaxRequestBytes
-	if caller.kind == principalGuest && caller.guest != nil {
-		if allowed, retryAfter := r.guests.allowRate(caller.guest.name, caller.guest.requestsPerMinute); !allowed {
+	if caller.limits != nil {
+		if allowed, retryAfter := caller.limits.allowRate(caller.guest.name, caller.guest.requestsPerMinute); !allowed {
 			observation.outcome = "rate_limited"
 			writer.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			writeError(writer, http.StatusTooManyRequests, "rate limit exceeded", "rate_limit_error", "rate_limit_exceeded")
 			return
 		}
-		release, ok := r.guests.acquireSlot(caller.guest.name, caller.guest.maxInFlight)
+		release, ok := caller.limits.acquireSlot(caller.guest.name, caller.guest.maxInFlight)
 		if !ok {
 			observation.outcome = "concurrency_limited"
 			writer.Header().Set("Retry-After", "1")
@@ -98,6 +101,10 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 		return
 	}
 	authScope := callerAuthScope(request, caller)
+	if r.config.Contributor != nil {
+		r.localLoad.Add(1)
+		defer r.localLoad.Add(-1)
+	}
 	convID := request.Header.Get(conversationHeader)
 	if r.auto != nil && model == config.AutoModel &&
 		(request.URL.Path == "/v1/chat/completions" || request.URL.Path == "/v1/responses") {
@@ -140,6 +147,10 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 				observation.toolsCanonicalized = true
 			}
 		}
+	}
+	if r.hub != nil {
+		r.hub.forward(writer, request, model, body, authScope, observation)
+		return
 	}
 	r.observePrefix(request.URL.Path, authScope, convID, upstream.config.Name, model, body, observation)
 	r.forward(writer, request, upstream, model, observation, caller)

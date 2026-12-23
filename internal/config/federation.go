@@ -1,0 +1,85 @@
+package config
+
+import (
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const MaxSlots = 128
+
+type Hub struct {
+	UsersFile               string `json:"users_file"`
+	Listen                  string `json:"listen"`
+	ContributorsFile        string `json:"contributors_file"`
+	HeartbeatTimeoutSeconds int    `json:"heartbeat_timeout_seconds,omitempty"`
+	Scheduling              string `json:"scheduling,omitempty"`
+}
+
+type Contributor struct {
+	PinFile       string   `json:"pin_file"`
+	CAFile        string   `json:"ca_file,omitempty"`
+	SponsorFile   string   `json:"sponsor_file,omitempty"`
+	Hub           string   `json:"hub"`
+	APIKeyEnv     string   `json:"api_key_env"`
+	OfferModels   []string `json:"offer_models"`
+	MaxInFlight   int      `json:"max_in_flight"`
+	LocalPriority bool     `json:"local_priority,omitempty"`
+}
+
+func (c *Config) validateFederation() error {
+	if h := c.Hub; h != nil {
+		if c.Contributor != nil || len(c.Endpoints) > 0 || c.AutoRouting != nil {
+			return errors.New("hub must run separately from local endpoints, contributor and auto_routing")
+		}
+		if strings.TrimSpace(h.UsersFile) == "" || c.GuestsFile != "" || len(c.AuthTrustedCIDRs) > 0 || len(c.AuthExemptPaths) > 0 {
+			return errors.New("hub requires hub.users_file and forbids guests_file, auth_exempt_paths and auth_trusted_cidrs")
+		}
+		if strings.TrimSpace(h.ContributorsFile) == "" || filepath.Clean(h.ContributorsFile) == filepath.Clean(h.UsersFile) {
+			return errors.New("hub requires a separate contributors_file")
+		}
+		if h.Listen == "" {
+			h.Listen = "127.0.0.1:9095"
+		}
+		for _, address := range []string{h.Listen, c.Listen} {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil || !net.ParseIP(host).IsLoopback() {
+				return errors.New("hub HTTP and gRPC listeners require loopback IPs behind a TLS proxy")
+			}
+		}
+		if h.HeartbeatTimeoutSeconds == 0 {
+			h.HeartbeatTimeoutSeconds = 45
+		}
+		if h.HeartbeatTimeoutSeconds < 3 || h.HeartbeatTimeoutSeconds > 600 {
+			return errors.New("hub heartbeat timeout must be 3 to 600 seconds")
+		}
+		if h.Scheduling != "" && h.Scheduling != "least_loaded" {
+			return errors.New("hub scheduling must be least_loaded")
+		}
+	}
+	if n := c.Contributor; n != nil {
+		if strings.TrimSpace(n.PinFile) == "" {
+			return errors.New("contributor requires pin_file; use llm-router hub enroll")
+		}
+		host, port, err := net.SplitHostPort(n.Hub)
+		p, e := strconv.ParseUint(port, 10, 16)
+		if err != nil || host == "" || strings.ContainsAny(host, "/@?#") || e != nil || p == 0 {
+			return errors.New("contributor hub must be host:port")
+		}
+		if os.Getenv(n.APIKeyEnv) == "" {
+			return errors.New("contributor api_key_env must name a nonempty variable")
+		}
+		if n.MaxInFlight < 1 || n.MaxInFlight > MaxSlots || len(n.OfferModels) == 0 {
+			return errors.New("contributor requires 1 to 128 slots and explicit offer_models")
+		}
+		for _, id := range n.OfferModels {
+			if id == "" || strings.TrimSpace(id) != id || (id == "*" && len(n.OfferModels) != 1) || id == AutoModel {
+				return errors.New("offer_models must be [\"*\"] or local model IDs")
+			}
+		}
+	}
+	return nil
+}

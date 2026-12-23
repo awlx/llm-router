@@ -13,6 +13,7 @@ __pycache__/
 .DS_Store
 secrets/
 /examples/traefik/config.json
+/examples/contributor/compose.override.yaml
 /dist/
 /upgrade-test/
 /archive/

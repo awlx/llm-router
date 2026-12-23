@@ -62,5 +62,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"Mock model server MODEL_ID={MODEL_ID} on 0.0.0.0:{PORT}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    host = sys.argv[3] if len(sys.argv) > 3 else "0.0.0.0"
+    print(f"Mock model server MODEL_ID={MODEL_ID} on {host}:{PORT}", flush=True)
+    ThreadingHTTPServer((host, PORT), Handler).serve_forever()

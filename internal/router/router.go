@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/awlx/llm-router/internal/config"
+	pb "github.com/awlx/llm-router/internal/federation"
 )
 
 type modelDocument struct {
@@ -46,6 +48,9 @@ type seenModels struct {
 
 // Router routes requests by model to the discovered endpoints.
 type Router struct {
+	hub              *hub
+	localLoad        atomic.Int32
+	sponsor          atomic.Pointer[pb.Sponsor]
 	metrics          *routerMetrics
 	trustedProxies   []*net.IPNet
 	authTrustedCIDRs []*net.IPNet
@@ -65,6 +70,7 @@ type Router struct {
 	prefix *prefixTracker
 	// guests is nil when guests_file is not configured.
 	guests *guestManager
+	users  *guestManager
 }
 
 func newPooledTransport(maxIdlePerHost int, responseHeaderTimeout, idleTimeout time.Duration) *http.Transport {
@@ -172,13 +178,30 @@ func New(cfg config.Config) (*Router, error) {
 	if cfg.PrefixCacheDiagnostics {
 		result.prefix = newPrefixTracker(prefixCacheLimit)
 	}
+	if cfg.Hub != nil {
+		result.hub = &hub{router: result, nodes: map[string]*node{}}
+		if err := result.hub.reload(); err != nil {
+			return nil, err
+		}
+	}
 	result.metrics = newRouterMetrics(result)
+	if err := result.reloadSponsor(); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
 // ReloadGuests reloads guests_file from disk without interrupting open connections.
 // If loading or validation fails, the previously loaded guest table stays active.
 func (r *Router) ReloadGuests() error {
+	if err := r.reloadSponsor(); err != nil {
+		return err
+	}
+	if r.hub != nil {
+		if err := r.hub.reload(); err != nil {
+			return err
+		}
+	}
 	if r.config.GuestsFile == "" || r.guests == nil {
 		return nil
 	}

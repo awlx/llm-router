@@ -15,12 +15,44 @@ import (
 	"time"
 
 	"github.com/awlx/llm-router/internal/config"
+	"github.com/awlx/llm-router/internal/federation"
 	"github.com/awlx/llm-router/internal/router"
 	"github.com/awlx/llm-router/internal/server"
 	"github.com/awlx/llm-router/internal/version"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "hub" {
+		if len(os.Args) < 3 || (os.Args[2] != "inspect" && os.Args[2] != "enroll") {
+			log.Fatal("usage: llm-router hub inspect|enroll -address host:port [-ca-file FILE] [-pin SHA256 -file FILE]")
+		}
+		fs := flag.NewFlagSet("hub "+os.Args[2], flag.ExitOnError)
+		address := fs.String("address", "", "hub host:port")
+		ca := fs.String("ca-file", "", "optional private CA PEM")
+		pin := fs.String("pin", "", "approved sha256/ fingerprint")
+		file := fs.String("file", "", "new pin file")
+		fs.Parse(os.Args[3:])
+		if fs.NArg() != 0 {
+			log.Fatal("unexpected hub arguments")
+		}
+		if os.Args[2] == "inspect" {
+			value, err := federation.Inspect(*address, *ca)
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(value)
+		} else if err := federation.Enroll(*address, *ca, *pin, *file); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "contributors" || os.Args[1] == "users" || os.Args[1] == "sponsors") {
+		if err := runAccounts(config.AccountKind(os.Args[1]), os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "guests" {
 		if err := runGuestsCommand(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -30,7 +62,15 @@ func main() {
 	}
 	configPath := flag.String("config", "", "path to the JSON config file (default: $LLM_ROUTER_CONFIG)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
+	args := os.Args[1:]
+	outboundOnly := len(args) > 0 && args[0] == "contribute"
+	if outboundOnly {
+		args = args[1:]
+	}
+	flag.CommandLine.Parse(args)
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected arguments; use contribute -config FILE or -config FILE")
+	}
 	if *showVersion {
 		fmt.Println(version.Version)
 		return
@@ -46,15 +86,40 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if outboundOnly && cfg.Contributor == nil {
+		log.Fatal("contribute requires a contributor configuration")
+	}
 	llmRouter, err := router.New(cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if server.IsLoopbackListen(cfg.Listen) && server.InContainer() {
+	if !outboundOnly && cfg.Hub == nil && server.IsLoopbackListen(cfg.Listen) && server.InContainer() {
 		log.Printf("warning: listen address %s is loopback inside a container; clients outside the container cannot connect. Use 0.0.0.0:<port> to publish the port", cfg.Listen)
 	}
-	llmRouter.Discover()
-	go llmRouter.RunDiscovery()
+	if cfg.Hub == nil {
+		llmRouter.Discover()
+		go llmRouter.RunDiscovery()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	closeFederation, err := llmRouter.StartFederation(ctx, stop)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer closeFederation()
+	reloadPath := cfg.GuestsFile
+	if cfg.Hub != nil {
+		reloadPath = cfg.Hub.ContributorsFile
+	}
+	if cfg.Contributor != nil && cfg.Contributor.SponsorFile != "" {
+		reloadPath = cfg.Contributor.SponsorFile
+	}
+	watchGuestReload(ctx, reloadPath, llmRouter)
+	if outboundOnly {
+		log.Printf("llm-router %s contributing without inbound listeners", version.Version)
+		<-ctx.Done()
+		return
+	}
 	httpServer := &http.Server{
 		Handler:           llmRouter,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -65,9 +130,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	watchGuestReload(ctx, cfg.GuestsFile, llmRouter)
 	log.Printf("llm-router %s listening on %s with %d endpoints", version.Version, cfg.Listen, len(cfg.Endpoints))
 	if err := server.Serve(ctx, httpServer, listener, time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)

@@ -8,6 +8,7 @@ The router reads each server's model list and sends requests to the matching ser
 - Supports streaming, chat completions, completions, responses and embeddings.
 - Rejects duplicate model IDs instead of choosing a server.
 - Returns errors in the OpenAI error format.
+- Optional [inference hub](docs/federation.md): share selected models over outbound gRPC streams. Contributors need no inbound ports.
 
 ## Install
 
@@ -123,6 +124,8 @@ Run `llm-router -version` to show the installed version.
 | Key | Default | Description |
 | --- | --- | --- |
 | `listen` | `127.0.0.1:1234` | Address and port for the router. |
+| `hub` | off | Run a central hub behind HAProxy. Only named user keys and approved online sponsors can request inference. |
+| `contributor` | off | Share local models with a [pinned hub](docs/federation.md#connect-a-contributor). |
 | `discovery_interval_seconds` | `15` | Time between model list updates. |
 | `discovery_timeout_seconds` | `4` | Time limit for one model list request. |
 | `discovery_grace_seconds` | `60` | Time to keep the models of a server after its model list fails. Set `0` to remove the models at once. |
@@ -256,7 +259,8 @@ Both options are off by default and apply to `POST /v1/chat/completions` and
 
 ## Client authentication
 
-Set `LLM_ROUTER_API_KEY`, `client_api_key`, or `guests_file` to require authentication.
+On a standalone router or contributor, set `LLM_ROUTER_API_KEY`, `client_api_key`, or `guests_file` to require authentication.
+In hub mode, the shared key is for local monitoring only. Guest keys cannot use the hub.
 Requests without valid credentials get `401` with the error code `invalid_api_key`.
 
 - The router does not send `client_api_key` or guest API keys to model servers.
@@ -384,7 +388,7 @@ server responses and sends its own headers.
 
 - No load balancing, failover or audio routes.
 - No built-in TLS. Keep the router on loopback, or put a TLS proxy in front of it.
-- Client authentication is optional. Without it, all clients can use all routes.
+- Client authentication is optional outside hub mode. Without it, all clients can use all routes.
 - Logs include client IPs and model IDs. The router reads the client IP from
   `X-Forwarded-For` only if the request comes from an address in `trusted_proxies`. Health errors can include server addresses.
 

@@ -96,7 +96,7 @@ func (r *Router) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusUnauthorized, "missing or invalid API key", "invalid_request_error", "invalid_api_key")
 		return
 	case authForbidden:
-		writeError(writer, http.StatusForbidden, "guest key cannot access this route", "invalid_request_error", "forbidden")
+		writeError(writer, http.StatusForbidden, "key cannot access this route", "invalid_request_error", "forbidden")
 		return
 	}
 	switch {
@@ -129,10 +129,10 @@ func (r *Router) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (r *Router) allowGuestNonProxyRate(writer http.ResponseWriter, caller principal) bool {
-	if caller.kind != principalGuest || caller.guest == nil {
+	if caller.limits == nil {
 		return true
 	}
-	allowed, retryAfter := r.guests.allowRate(caller.guest.name, caller.guest.requestsPerMinute)
+	allowed, retryAfter := caller.limits.allowRate(caller.guest.name, caller.guest.requestsPerMinute)
 	if allowed {
 		return true
 	}
