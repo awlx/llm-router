@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,6 +48,7 @@ func TestFederation(t *testing.T) {
 	a, ka := account(t, config.Contributors, "a", "m")
 	a.AllowSponsor = true
 	b, kb := account(t, config.Contributors, "b", "*")
+	b.MaxInFlight = 2
 	sponsor, sk := account(t, config.Sponsors, "operator", "*")
 	cfg := config.Default()
 	cfg.ClientAPIKey = "admin"
@@ -91,15 +93,24 @@ func TestFederation(t *testing.T) {
 	if _, err := bad.Recv(); err == nil {
 		t.Fatal("user registered a node")
 	}
-	canceled := make(chan struct{}, 2)
-	join := func(token string, models []string, sponsorFile string) context.CancelFunc {
+	canceled := make(chan struct{}, 4)
+	var localOnly atomic.Bool
+	join := func(token string, models []string, sponsorFile string) (*Router, context.CancelFunc) {
 		t.Helper()
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") != "Bearer backend" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Forwarded-For") != "" {
+			expectedClient := ""
+			if token == ka && localOnly.Load() && r.Method == "POST" {
+				expectedClient = "127.0.0.1"
+			}
+			if r.Header.Get("Authorization") != "Bearer backend" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Forwarded-For") != expectedClient {
 				t.Error("incorrect upstream headers")
 			}
 			if r.URL.Path == "/v1/models" {
-				io.WriteString(w, `{"data":[{"id":"m"},{"id":"other"},{"id":"private"}]}`)
+				if token == ka {
+					io.WriteString(w, `{"data":[{"id":"m"},{"id":"private"}]}`)
+				} else {
+					io.WriteString(w, `{"data":[{"id":"m"},{"id":"other"},{"id":"private"}]}`)
+				}
 				return
 			}
 			data, _ := io.ReadAll(r.Body)
@@ -117,6 +128,8 @@ func TestFederation(t *testing.T) {
 		t.Cleanup(backend.Close)
 		c := config.Default()
 		c.Contributor = &config.Contributor{OfferModels: models, MaxInFlight: 2, SponsorFile: sponsorFile}
+		c.Contributor.ImportModels = []string{"*"}
+		c.Contributor.ImportPrefix = "hub/"
 		c.Endpoints = []config.EndpointConfig{{Name: "local", URL: backend.URL, APIKey: "backend"}}
 		r, err := New(c)
 		if err != nil {
@@ -125,9 +138,9 @@ func TestFederation(t *testing.T) {
 		r.Discover()
 		child, stop := context.WithCancel(ctx)
 		go r.session(child, client, token)
-		return stop
+		return r, stop
 	}
-	stopA := join(ka, []string{"*"}, filepath.Join(dir, "sponsors.json"))
+	local, stopA := join(ka, []string{"*"}, filepath.Join(dir, "sponsors.json"))
 	defer stopA()
 	waitPool(t, func() bool { return h.currentSnapshot().models["m"] != nil })
 	if len(h.currentSnapshot().models) != 1 {
@@ -151,7 +164,7 @@ func TestFederation(t *testing.T) {
 	if got := serveWithKey(h, "POST", path, key); got.Code != 429 || got.Header().Get("Retry-After") == "" {
 		t.Fatalf("busy: %d", got.Code)
 	}
-	stopB := join(kb, []string{"m", "other"}, "")
+	other, stopB := join(kb, []string{"m", "other"}, "")
 	defer stopB()
 	waitPool(t, func() bool { return h.currentSnapshot().models["other"] != nil })
 	if len(h.currentSnapshot().models) != 2 || serveWithKey(h, "POST", path, key).Code != 201 {
@@ -170,8 +183,80 @@ func TestFederation(t *testing.T) {
 		t.Fatal("upstream not canceled")
 	}
 	waitPool(t, func() bool { return serveWithKey(h, "GET", "/v1/models", sk).Code == 200 })
+	waitPool(t, func() bool { return serveWithKey(local, "GET", "/v1/models/hub/other", "").Code == 200 })
+	if other.catalog() != nil {
+		t.Fatal("imports granted without sponsorship permission")
+	}
+	if strings.Contains(serveWithKey(local, "GET", "/v1/models", "").Body.String(), `"hub/m"`) {
+		t.Fatal("local preference ignored")
+	}
+	for _, id := range local.offer().Models {
+		if strings.HasPrefix(id, "hub/") {
+			t.Fatal("re-exported import")
+		}
+	}
+	imported := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		local.ServeHTTP(rec, guestRequest("POST", path, body, "local-only", "127.0.0.1:5555", ""))
+		return rec
+	}
+	payload := `{"model":"hub/other","text":"` + strings.Repeat("x", 180000) + `"}`
+	if got := imported(payload); got.Code != 201 || got.Body.String() != strings.Replace(payload, "hub/other", "other", 1) {
+		t.Fatalf("import status=%d bytes=%d", got.Code, got.Body.Len())
+	}
+	if got := imported(`{"model":"other"}`); got.Code != 404 {
+		t.Fatal("unprefixed fallback to hub")
+	}
+	importAPI := httptest.NewServer(local)
+	defer importAPI.Close()
+	streamReq, _ := http.NewRequestWithContext(ctx, "POST", importAPI.URL+path, strings.NewReader(`{"model":"hub/other","stream":true}`))
+	result, err := importAPI.Client().Do(streamReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Body.Close()
+	if line, err := bufio.NewReader(result.Body).ReadString('\n'); err != nil || line != "data: first\n" {
+		t.Fatalf("imported stream: %q %v", line, err)
+	}
+	if got := imported(`{"model":"hub/other"}`); got.Code != 201 {
+		t.Fatalf("second import: %d", got.Code)
+	}
+	directReq, _ := http.NewRequestWithContext(ctx, "POST", api.URL+path, strings.NewReader(`{"model":"other","stream":true}`))
+	directReq.Header.Set("Authorization", "Bearer "+sk)
+	direct, err := api.Client().Do(directReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Body.Close()
+	if line, err := bufio.NewReader(direct.Body).ReadString('\n'); err != nil || line != "data: first\n" {
+		t.Fatalf("second sponsored request: %q %v", line, err)
+	}
+	if got := serveWithKey(h, "POST", path, sk); got.Code != 429 || decodeAPIError(t, got).Code != "concurrency_limit_exceeded" {
+		t.Fatalf("third direct: %d", got.Code)
+	}
+	if got := serveWithKey(h, "POST", path, key); got.Code != 201 {
+		t.Fatalf("unrelated account blocked: %d", got.Code)
+	}
+	if got := imported(`{"model":"hub/other"}`); got.Code != 429 {
+		t.Fatalf("import concurrency: %d", got.Code)
+	}
+	direct.Body.Close()
+	result.Body.Close()
+	for range 2 {
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("remote stream not canceled")
+		}
+	}
+	waitPool(t, func() bool { return h.currentSnapshot().models["other"] != nil })
 	stopA()
 	waitPool(t, func() bool { return serveWithKey(h, "GET", "/v1/models", sk).Code == 401 })
+	waitPool(t, func() bool { return local.catalog() == nil })
+	localOnly.Store(true)
+	if got := imported(`{"model":"m"}`); got.Code != 201 {
+		t.Fatal("local inference failed after hub disconnect")
+	}
 	if serveWithKey(h, "POST", path, key).Code != 201 {
 		t.Fatal("disconnect affected another contributor")
 	}

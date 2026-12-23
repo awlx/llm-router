@@ -10,6 +10,7 @@ The router reads each server's model list and sends requests to the matching ser
 - Returns errors in the OpenAI error format.
 - Optional [inference hub](docs/federation.md): share selected models over outbound gRPC streams. Contributors need no inbound ports.
 - [One-line onboarding](docs/federation.md#one-line-onboarding) for hub operators and contributors (native CLI or Docker).
+- [Import hub models](docs/federation.md#import-hub-models) on the existing local API. Only requests for explicitly prefixed models go to the hub.
 
 ## Install
 

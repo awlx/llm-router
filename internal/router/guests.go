@@ -3,6 +3,7 @@ package router
 import (
 	"crypto/sha256"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ const (
 )
 
 type principal struct {
+	source *node
 	kind   principalKind
 	guest  *guestEntry
 	limits *guestManager
@@ -50,6 +52,15 @@ type guestEntry struct {
 	maxInFlight       int
 	requestsPerMinute int
 	maxRequestBytes   int64
+}
+
+// Only sponsored identities contain a slash. Share their limit across
+// direct and imported calls, including during a sponsor name change.
+func (g *guestEntry) slotKey() string {
+	if node, _, ok := strings.Cut(g.name, "/"); ok {
+		return node + "/"
+	}
+	return g.name
 }
 
 func (g *guestEntry) allowsModel(model string) bool {

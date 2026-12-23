@@ -6,6 +6,35 @@ import (
 	"testing"
 )
 
+func TestImportScope(t *testing.T) {
+	c := Default()
+	c.Contributor = &Contributor{ImportModels: []string{"*"}}
+	if err := c.ValidateImports(); err != nil || c.Contributor.ImportPrefix != "hub/" {
+		t.Fatal("expected prefixed loopback imports")
+	}
+	c.Listen = "0.0.0.0:1234"
+	if c.ValidateImports() == nil {
+		t.Fatal("allowed open imports outside loopback")
+	}
+	c.ClientAPIKey = "fixture"
+	if err := c.ValidateImports(); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"bad", "/", "foo/bar/"} {
+		c.Contributor.ImportPrefix = prefix
+		if c.ValidateImports() == nil {
+			t.Fatal("allowed ambiguous namespace")
+		}
+	}
+	c.Contributor.ImportPrefix = "hub/"
+	for _, models := range [][]string{{"*", "m"}, {"auto"}, {""}} {
+		c.Contributor.ImportModels = models
+		if c.ValidateImports() == nil {
+			t.Fatal("allowed invalid imports")
+		}
+	}
+}
+
 func TestHubConfigRequiresSeparateNamedUsers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.json")
 	load := func(data string) error {

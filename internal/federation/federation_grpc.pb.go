@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	Federation_CheckIn_FullMethodName = "/federation.v1.Federation/CheckIn"
 	Federation_Worker_FullMethodName  = "/federation.v1.Federation/Worker"
+	Federation_Import_FullMethodName  = "/federation.v1.Federation/Import"
 )
 
 // FederationClient is the client API for Federation service.
@@ -31,6 +32,8 @@ const (
 type FederationClient interface {
 	CheckIn(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Offer, Lease], error)
 	Worker(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Reply, Job], error)
+	// The first frame names the model and path. Subsequent frames carry only body bytes.
+	Import(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Job, Reply], error)
 }
 
 type federationClient struct {
@@ -67,6 +70,19 @@ func (c *federationClient) Worker(ctx context.Context, opts ...grpc.CallOption) 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Federation_WorkerClient = grpc.BidiStreamingClient[Reply, Job]
 
+func (c *federationClient) Import(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Job, Reply], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Federation_ServiceDesc.Streams[2], Federation_Import_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[Job, Reply]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Federation_ImportClient = grpc.BidiStreamingClient[Job, Reply]
+
 // FederationServer is the server API for Federation service.
 // All implementations must embed UnimplementedFederationServer
 // for forward compatibility.
@@ -75,6 +91,8 @@ type Federation_WorkerClient = grpc.BidiStreamingClient[Reply, Job]
 type FederationServer interface {
 	CheckIn(grpc.BidiStreamingServer[Offer, Lease]) error
 	Worker(grpc.BidiStreamingServer[Reply, Job]) error
+	// The first frame names the model and path. Subsequent frames carry only body bytes.
+	Import(grpc.BidiStreamingServer[Job, Reply]) error
 	mustEmbedUnimplementedFederationServer()
 }
 
@@ -90,6 +108,9 @@ func (UnimplementedFederationServer) CheckIn(grpc.BidiStreamingServer[Offer, Lea
 }
 func (UnimplementedFederationServer) Worker(grpc.BidiStreamingServer[Reply, Job]) error {
 	return status.Error(codes.Unimplemented, "method Worker not implemented")
+}
+func (UnimplementedFederationServer) Import(grpc.BidiStreamingServer[Job, Reply]) error {
+	return status.Error(codes.Unimplemented, "method Import not implemented")
 }
 func (UnimplementedFederationServer) mustEmbedUnimplementedFederationServer() {}
 func (UnimplementedFederationServer) testEmbeddedByValue()                    {}
@@ -126,6 +147,13 @@ func _Federation_Worker_Handler(srv interface{}, stream grpc.ServerStream) error
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Federation_WorkerServer = grpc.BidiStreamingServer[Reply, Job]
 
+func _Federation_Import_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(FederationServer).Import(&grpc.GenericServerStream[Job, Reply]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Federation_ImportServer = grpc.BidiStreamingServer[Job, Reply]
+
 // Federation_ServiceDesc is the grpc.ServiceDesc for Federation service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -143,6 +171,12 @@ var Federation_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Worker",
 			Handler:       _Federation_Worker_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "Import",
+			Handler:       _Federation_Import_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

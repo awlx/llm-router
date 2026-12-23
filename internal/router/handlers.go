@@ -19,10 +19,22 @@ func (r *Router) models(writer http.ResponseWriter, caller principal) {
 			ids = append(ids, id)
 		}
 	}
+	catalog := r.catalog()
+	if catalog != nil {
+		for alias, id := range catalog.models {
+			if caller.allowsImport(alias) && r.visibleImport(r.snapshot, alias, id) {
+				ids = append(ids, alias)
+			}
+		}
+	}
 	sort.Strings(ids)
 	documents := make([]json.RawMessage, 0, len(ids))
 	for _, id := range ids {
-		documents = append(documents, r.snapshot.documents[id])
+		doc := r.snapshot.documents[id]
+		if doc == nil {
+			doc = importDocument(id)
+		}
+		documents = append(documents, doc)
 	}
 	if r.auto != nil && autoNameFree(r.snapshot) && caller.allowsModel(config.AutoModel) {
 		documents = append(documents, autoDocument)
@@ -39,6 +51,14 @@ func (r *Router) model(writer http.ResponseWriter, id string, caller principal) 
 	}
 	r.mu.RLock()
 	document, ok := r.snapshot.documents[id]
+	if catalog := r.catalog(); !ok && catalog != nil && r.visibleImport(r.snapshot, id, catalog.models[id]) {
+		if !caller.allowsImport(id) {
+			r.mu.RUnlock()
+			writeError(writer, 403, "model not allowed", "invalid_request_error", "model_not_allowed")
+			return
+		}
+		document, ok = importDocument(id), true
+	}
 	if !ok && id == config.AutoModel && r.auto != nil && autoNameFree(r.snapshot) {
 		document, ok = autoDocument, true
 	}

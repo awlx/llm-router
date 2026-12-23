@@ -73,7 +73,7 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 			writeError(writer, http.StatusTooManyRequests, "rate limit exceeded", "rate_limit_error", "rate_limit_exceeded")
 			return
 		}
-		release, ok := caller.limits.acquireSlot(caller.guest.name, caller.guest.maxInFlight)
+		release, ok := caller.limits.acquireSlot(caller.guest.slotKey(), caller.guest.maxInFlight)
 		if !ok {
 			observation.outcome = "concurrency_limited"
 			writer.Header().Set("Retry-After", "1")
@@ -101,6 +101,9 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 		return
 	}
 	authScope := callerAuthScope(request, caller)
+	if r.forwardImport(writer, request, caller, model, body, observation) {
+		return
+	}
 	if r.config.Contributor != nil {
 		r.localLoad.Add(1)
 		defer r.localLoad.Add(-1)
@@ -149,7 +152,7 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 		}
 	}
 	if r.hub != nil {
-		r.hub.forward(writer, request, model, body, authScope, observation)
+		r.hub.forward(writer, request, model, body, authScope, observation, caller.source)
 		return
 	}
 	r.observePrefix(request.URL.Path, authScope, convID, upstream.config.Name, model, body, observation)

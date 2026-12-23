@@ -28,6 +28,7 @@ type Offer struct {
 	LocalLoad     uint32                 `protobuf:"varint,3,opt,name=local_load,json=localLoad,proto3" json:"local_load,omitempty"`
 	Draining      bool                   `protobuf:"varint,4,opt,name=draining,proto3" json:"draining,omitempty"`
 	Sponsor       *Sponsor               `protobuf:"bytes,5,opt,name=sponsor,proto3" json:"sponsor,omitempty"`
+	WantImports   bool                   `protobuf:"varint,6,opt,name=want_imports,json=wantImports,proto3" json:"want_imports,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -97,6 +98,13 @@ func (x *Offer) GetSponsor() *Sponsor {
 	return nil
 }
 
+func (x *Offer) GetWantImports() bool {
+	if x != nil {
+		return x.WantImports
+	}
+	return false
+}
+
 type Sponsor struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -154,6 +162,8 @@ type Lease struct {
 	Session          string                 `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
 	Slots            uint32                 `protobuf:"varint,2,opt,name=slots,proto3" json:"slots,omitempty"`
 	HeartbeatSeconds uint32                 `protobuf:"varint,3,opt,name=heartbeat_seconds,json=heartbeatSeconds,proto3" json:"heartbeat_seconds,omitempty"`
+	ImportToken      string                 `protobuf:"bytes,4,opt,name=import_token,json=importToken,proto3" json:"import_token,omitempty"`
+	ImportModels     []string               `protobuf:"bytes,5,rep,name=import_models,json=importModels,proto3" json:"import_models,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -209,14 +219,30 @@ func (x *Lease) GetHeartbeatSeconds() uint32 {
 	return 0
 }
 
+func (x *Lease) GetImportToken() string {
+	if x != nil {
+		return x.ImportToken
+	}
+	return ""
+}
+
+func (x *Lease) GetImportModels() []string {
+	if x != nil {
+		return x.ImportModels
+	}
+	return nil
+}
+
 type Job struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	Model         string                 `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
-	Body          []byte                 `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Path           string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	Model          string                 `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
+	Body           []byte                 `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
+	ConversationId string                 `protobuf:"bytes,5,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
+	Last           bool                   `protobuf:"varint,6,opt,name=last,proto3" json:"last,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Job) Reset() {
@@ -275,6 +301,20 @@ func (x *Job) GetBody() []byte {
 		return x.Body
 	}
 	return nil
+}
+
+func (x *Job) GetConversationId() string {
+	if x != nil {
+		return x.ConversationId
+	}
+	return ""
+}
+
+func (x *Job) GetLast() bool {
+	if x != nil {
+		return x.Last
+	}
+	return false
 }
 
 type Reply struct {
@@ -365,37 +405,43 @@ var File_internal_federation_federation_proto protoreflect.FileDescriptor
 
 const file_internal_federation_federation_proto_rawDesc = "" +
 	"\n" +
-	"$internal/federation/federation.proto\x12\rfederation.v1\"\xa2\x01\n" +
+	"$internal/federation/federation.proto\x12\rfederation.v1\"\xc5\x01\n" +
 	"\x05Offer\x12\x16\n" +
 	"\x06models\x18\x01 \x03(\tR\x06models\x12\x14\n" +
 	"\x05slots\x18\x02 \x01(\rR\x05slots\x12\x1d\n" +
 	"\n" +
 	"local_load\x18\x03 \x01(\rR\tlocalLoad\x12\x1a\n" +
 	"\bdraining\x18\x04 \x01(\bR\bdraining\x120\n" +
-	"\asponsor\x18\x05 \x01(\v2\x16.federation.v1.SponsorR\asponsor\"8\n" +
+	"\asponsor\x18\x05 \x01(\v2\x16.federation.v1.SponsorR\asponsor\x12!\n" +
+	"\fwant_imports\x18\x06 \x01(\bR\vwantImports\"8\n" +
 	"\aSponsor\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
-	"\bkey_hash\x18\x02 \x01(\tR\akeyHash\"d\n" +
+	"\bkey_hash\x18\x02 \x01(\tR\akeyHash\"\xac\x01\n" +
 	"\x05Lease\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x14\n" +
 	"\x05slots\x18\x02 \x01(\rR\x05slots\x12+\n" +
-	"\x11heartbeat_seconds\x18\x03 \x01(\rR\x10heartbeatSeconds\"S\n" +
+	"\x11heartbeat_seconds\x18\x03 \x01(\rR\x10heartbeatSeconds\x12!\n" +
+	"\fimport_token\x18\x04 \x01(\tR\vimportToken\x12#\n" +
+	"\rimport_models\x18\x05 \x03(\tR\fimportModels\"\x90\x01\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x14\n" +
 	"\x05model\x18\x03 \x01(\tR\x05model\x12\x12\n" +
-	"\x04body\x18\x04 \x01(\fR\x04body\"\x92\x01\n" +
+	"\x04body\x18\x04 \x01(\fR\x04body\x12'\n" +
+	"\x0fconversation_id\x18\x05 \x01(\tR\x0econversationId\x12\x12\n" +
+	"\x04last\x18\x06 \x01(\bR\x04last\"\x92\x01\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\rR\x06status\x12!\n" +
 	"\fevent_stream\x18\x03 \x01(\bR\veventStream\x12\x12\n" +
 	"\x04data\x18\x04 \x01(\fR\x04data\x12\x12\n" +
 	"\x04done\x18\x05 \x01(\bR\x04done\x12\x16\n" +
-	"\x06failed\x18\x06 \x01(\bR\x06failed2\x7f\n" +
+	"\x06failed\x18\x06 \x01(\bR\x06failed2\xb7\x01\n" +
 	"\n" +
 	"Federation\x129\n" +
 	"\aCheckIn\x12\x14.federation.v1.Offer\x1a\x14.federation.v1.Lease(\x010\x01\x126\n" +
-	"\x06Worker\x12\x14.federation.v1.Reply\x1a\x12.federation.v1.Job(\x010\x01B0Z.github.com/awlx/llm-router/internal/federationb\x06proto3"
+	"\x06Worker\x12\x14.federation.v1.Reply\x1a\x12.federation.v1.Job(\x010\x01\x126\n" +
+	"\x06Import\x12\x12.federation.v1.Job\x1a\x14.federation.v1.Reply(\x010\x01B0Z.github.com/awlx/llm-router/internal/federationb\x06proto3"
 
 var (
 	file_internal_federation_federation_proto_rawDescOnce sync.Once
@@ -421,10 +467,12 @@ var file_internal_federation_federation_proto_depIdxs = []int32{
 	1, // 0: federation.v1.Offer.sponsor:type_name -> federation.v1.Sponsor
 	0, // 1: federation.v1.Federation.CheckIn:input_type -> federation.v1.Offer
 	4, // 2: federation.v1.Federation.Worker:input_type -> federation.v1.Reply
-	2, // 3: federation.v1.Federation.CheckIn:output_type -> federation.v1.Lease
-	3, // 4: federation.v1.Federation.Worker:output_type -> federation.v1.Job
-	3, // [3:5] is the sub-list for method output_type
-	1, // [1:3] is the sub-list for method input_type
+	3, // 3: federation.v1.Federation.Import:input_type -> federation.v1.Job
+	2, // 4: federation.v1.Federation.CheckIn:output_type -> federation.v1.Lease
+	3, // 5: federation.v1.Federation.Worker:output_type -> federation.v1.Job
+	4, // 6: federation.v1.Federation.Import:output_type -> federation.v1.Reply
+	4, // [4:7] is the sub-list for method output_type
+	1, // [1:4] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
 	1, // [1:1] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name

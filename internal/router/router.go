@@ -51,6 +51,7 @@ type Router struct {
 	hub              *hub
 	localLoad        atomic.Int32
 	sponsor          atomic.Pointer[pb.Sponsor]
+	imports          atomic.Pointer[importCatalog]
 	metrics          *routerMetrics
 	trustedProxies   []*net.IPNet
 	authTrustedCIDRs []*net.IPNet
