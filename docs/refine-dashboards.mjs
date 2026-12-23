@@ -159,7 +159,53 @@ function nameUnnamedSeries(dashboard) {
       }
     }
   }
-  return signedNetworkTraffic(dashboard);
+  return signedNetworkTraffic(addContributorPanels(dashboard));
+}
+
+function addContributorPanels(dashboard) {
+  if (dashboard.uid !== 'llm-router-telemetry' || dashboard.panels.some(panel => panel.type === 'row' && panel.title === 'Contributor')) return dashboard;
+  const flatten = panels => panels.flatMap(panel => [panel, ...flatten(panel.panels || [])]);
+  const existing = flatten(dashboard.panels);
+  let id = Math.max(...existing.map(panel => panel.id)) + 1;
+  let y = Math.max(...existing.map(panel => panel.gridPos.y + panel.gridPos.h));
+  const datasource = existing.find(panel => panel.datasource).datasource;
+  const row = { id: id++, title: 'Contributor', type: 'row', collapsed: true, gridPos: { x: 0, y: y++, w: 24, h: 1 }, panels: [] };
+  const instance = 'job="$job",instance="$instance"';
+  const models = `${instance},endpoint=~"$endpoint",model=~"$model"`;
+  const selector = `${models},route=~"$route"`;
+  const rate = name => `rate(llm_router_contributor_${name}{${selector}}[$__rate_interval])`;
+  const stat = (title, expr, x) => {
+    row.panels.push({
+      id: id++, title, type: 'stat', gridPos: { x, y, w: 6, h: 3 }, datasource,
+      targets: [{ refId: 'A', expr, instant: true, legendFormat: title }],
+      fieldConfig: { defaults: { displayName: title, unit: 'short', decimals: 0, noValue: 'No data' }, overrides: [] },
+      options: { reduceOptions: { calcs: ['lastNotNull'], values: false }, colorMode: 'value', graphMode: 'none', textMode: 'value' },
+    });
+  };
+  const chart = (title, unit, expr, legendFormat, x) => {
+    row.panels.push({
+      id: id++, title, type: 'timeseries', gridPos: { x, y, w: 12, h: 8 }, datasource,
+      targets: [{ refId: 'A', expr, legendFormat }],
+      fieldConfig: { defaults: { unit, min: 0, custom: { lineWidth: 1, fillOpacity: 8, spanNulls: false } }, overrides: [] },
+      options: { legend: { displayMode: 'list', placement: 'bottom', showLegend: true }, tooltip: { mode: 'multi', sort: 'desc' } },
+    });
+  };
+  stat('Hub connected (1 = yes)', `llm_router_contributor_connected{${instance}}`, 0);
+  stat('Negotiated slots', `llm_router_contributor_slots{${instance}}`, 6);
+  stat('Hub jobs in flight', `sum(llm_router_contributor_in_flight{${models}})`, 12);
+  stat('Hub jobs (selected range)', `sum(increase(llm_router_contributor_requests_total{${selector}}[$__range]))`, 18);
+  y += 3;
+  chart('Hub jobs by model', 'reqps', `sum by (model) (${rate('requests_total')})`, '{{model}}', 0);
+  chart('Hub job outcomes', 'reqps', `sum by (code, outcome) (${rate('requests_total')})`, '{{code}} / {{outcome}}', 12);
+  y += 8;
+  const p95 = metric => `histogram_quantile(0.95, sum by (le, model) (${rate(`${metric}_bucket`)})) and on (model) (sum by (model) (increase(llm_router_contributor_${metric}_count{${selector}}[$__rate_interval])) >= 20)`;
+  chart('Hub job duration p95 (20+ samples)', 's', p95('request_duration_seconds'), '{{model}}', 0);
+  chart('Time to first byte sent to hub p95 (20+ samples)', 's', p95('time_to_first_byte_seconds'), '{{model}}', 12);
+  y += 8;
+  chart('Request bytes from hub', 'Bps', `sum by (model) (${rate('request_bytes_total')})`, '{{model}}', 0);
+  chart('Response bytes to hub', 'Bps', `sum by (model) (${rate('response_bytes_total')})`, '{{model}}', 12);
+  dashboard.panels.push(row);
+  return dashboard;
 }
 
 export function signedNetworkTraffic(dashboard) {

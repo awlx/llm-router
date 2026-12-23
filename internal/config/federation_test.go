@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestMetricsListen(t *testing.T) {
+	for _, addr := range []string{"", "127.0.0.1:9096", "[::1]:9096"} {
+		if err := ValidateMetricsListen(addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, addr := range []string{":9096", "0.0.0.0:9096", "[::]:9096", "192.0.2.1:9096", "localhost:9096", "127.0.0.1:0", "127.0.0.1"} {
+		if ValidateMetricsListen(addr) == nil {
+			t.Fatalf("accepted %q", addr)
+		}
+	}
+}
+
 func TestImportScope(t *testing.T) {
 	c := Default()
 	c.Contributor = &Contributor{ImportModels: []string{"*"}}

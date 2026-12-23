@@ -34,7 +34,7 @@ func (q *quickStart) flags(fs *flag.FlagSet) {
 func (q *quickStart) requested(fs *flag.FlagSet) bool {
 	used := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name != "config" && f.Name != "version" && f.Name != "import-models" {
+		if f.Name != "config" && f.Name != "version" && f.Name != "import-models" && f.Name != "metrics-listen" {
 			used = true
 		}
 	})

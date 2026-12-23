@@ -19,7 +19,7 @@ HOST = "127.0.0.1"
 
 def ports():
     with contextlib.ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(6)]
+        sockets = [stack.enter_context(socket.socket()) for _ in range(7)]
         for sock in sockets:
             sock.bind((HOST, 0))
         return [sock.getsockname()[1] for sock in sockets]
@@ -36,7 +36,7 @@ def stop(proc):
 
 
 def test(directory, stack):
-    api, rpc, public, local, model, second = ports()
+    api, rpc, public, local, model, second, metrics = ports()
     binary = directory / "llm-router"
     subprocess.run(["go", "build", "-o", binary, "./cmd/llm-router"], cwd=ROOT, check=True)
     subprocess.run([
@@ -131,7 +131,7 @@ def test(directory, stack):
     occupied = stack.enter_context(socket.socket())
     occupied.bind((HOST, local))
     occupied.listen()
-    contributor = launch(binary, "contribute", "-config", "node.json", TEST_NODE=node)
+    contributor = launch(binary, "contribute", "-config", "node.json", "-metrics-listen", f"{HOST}:{metrics}", TEST_NODE=node)
     wait_for(200)
     assert request(None)[0] == request(node)[0] == 401
     assert request(user, "/metrics")[0] == 403
@@ -139,6 +139,19 @@ def test(directory, stack):
     for key in (user, sponsor):
         status, body = request(key, "/v1/chat/completions", '{"model":"demo"}')
         assert status == 200 and b"ok-from-demo" in body
+    for method, path, expected in [("GET", "/metrics", 200), ("HEAD", "/metrics", 200),
+                                   ("GET", "/v1/models", 404), ("GET", "/health", 404),
+                                   ("POST", "/v1/chat/completions", 404)]:
+        conn = http.client.HTTPConnection(HOST, metrics, timeout=4)
+        conn.request(method, path)
+        response = conn.getresponse()
+        data = response.read()
+        conn.close()
+        assert response.status == expected, (method, path, response.status)
+        if method == "GET" and path == "/metrics":
+            assert b'llm_router_contributor_connected 1' in data
+            assert b'llm_router_contributor_requests_total{code="200",endpoint="local",model="demo",outcome="completed",route="/v1/chat/completions"} 2' in data.splitlines()
+            assert b'llm_router_requests_total{' not in data
     stop(contributor)
     wait_for(401)
     assert json.loads(request(user)[1])["data"] == []

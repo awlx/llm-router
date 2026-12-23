@@ -400,6 +400,8 @@ Use `/health` for discovery status and `/metrics` for Prometheus metrics.
 `/health` always returns 200 while the process runs. Use it as a liveness check.
 `/ready` returns 503 when no model is routable. Use it as a readiness check.
 Metrics cover requests, errors, active streams, duration and body sizes.
+For jobs received from a hub, use the [contributor metrics](docs/federation.md#monitor-a-contributor)
+and the **Contributor** row in the router dashboard.
 `llm_router_time_to_first_byte_seconds` measures the time from request start
 to the first body byte sent to the client. For streams, it is close to the
 time to first token. The router records it only for status codes below 400.
@@ -433,6 +435,14 @@ client IP, model, server name, status, outcome, duration and body sizes.
 | `llm_router_guest_requests_total` | Counter | `guest`, `model`, `code`, `outcome` |
 | `llm_router_guest_requests_in_flight` | Gauge | `guest` |
 | `llm_router_guests` | Gauge | none |
+| `llm_router_contributor_connected` | Gauge | none |
+| `llm_router_contributor_slots` | Gauge | none |
+| `llm_router_contributor_in_flight` | Gauge | `endpoint`, `model` |
+| `llm_router_contributor_requests_total` | Counter | `endpoint`, `model`, `route`, `code`, `outcome` |
+| `llm_router_contributor_request_duration_seconds` | Histogram | `endpoint`, `model`, `route` |
+| `llm_router_contributor_time_to_first_byte_seconds` | Histogram | `endpoint`, `model`, `route` |
+| `llm_router_contributor_request_bytes_total` | Counter | `endpoint`, `model`, `route` |
+| `llm_router_contributor_response_bytes_total` | Counter | `endpoint`, `model`, `route` |
 
 Labels:
 

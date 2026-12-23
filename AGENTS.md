@@ -41,6 +41,9 @@ remote model automatically. `contribute` with imports opens a loopback API;
 without imports it remains outbound-only. The Compose example below is
 outbound-only. Its container loopback is not the host loopback.
 
+For monitoring use [contributor metrics](docs/federation.md#monitor-a-contributor).
+Leave the optional loopback listener off unless the operator requests it.
+
 ## Docker Compose
 
 Run as a non-root user with Docker access. From the repository root:
