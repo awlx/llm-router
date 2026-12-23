@@ -4,6 +4,7 @@ import contextlib
 import http.client
 import json
 import os
+import select
 from pathlib import Path
 import socket
 import ssl
@@ -65,7 +66,7 @@ def test(directory, stack):
         ).strip()
 
     user = add("users", "-models", "demo")
-    node = add("contributors", "-models", "*", "-allow-sponsor")
+    node = add("contributors", "-models", "*")
     sponsor = add("sponsors")
     (directory / "hub.json").write_text(json.dumps({
         "listen": f"{HOST}:{api}",
@@ -130,7 +131,22 @@ def test(directory, stack):
     stop(contributor)
     wait_for(401)
     assert json.loads(request(user)[1])["data"] == []
-    print("PASS: TLS, HAProxy, gRPC, discovery, named and sponsored inference, disconnect")
+    quick = [binary, "contribute", "-hub", f"{HOST}:{public}", "-endpoint", f"http://{HOST}:{model}",
+             "-name", "personal", "-models", "demo", "-state", "state", "-ca-file", "cert.pem"]
+    for first in (True, False):
+        proc = subprocess.Popen(quick, cwd=directory, stdout=subprocess.PIPE,
+                                env={**os.environ, "LLM_HUB_KEY": node, "LLM_HUB_PIN": pin})
+        stack.callback(stop, proc)
+        if first:
+            assert select.select([proc.stdout], [], [], 5)[0], "missing one-time key"
+            sponsor = proc.stdout.readline().decode().strip()
+            assert sponsor.startswith("lr-sponsor-")
+        wait_for(200)
+        assert request(sponsor, "/v1/chat/completions", '{"model":"demo"}')[0] == 200
+        stop(proc)
+        assert proc.stdout.read() == b"", "unexpected additional key output"
+        wait_for(401)
+    print("PASS: TLS, HAProxy, gRPC, discovery, named and sponsored inference, disconnect, quick start and restart")
 
 
 if __name__ == "__main__":

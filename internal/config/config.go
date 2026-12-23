@@ -133,6 +133,11 @@ func Load(path string) (Config, error) {
 	if err := decoder.Decode(&config); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
+	return Complete(config)
+}
+
+// Complete validates settings from a file or the contributor CLI and resolves environment variables.
+func Complete(config Config) (Config, error) {
 	if config.Listen == "" || (len(config.Endpoints) == 0 && config.Hub == nil) {
 		return Config{}, errors.New("listen and at least one endpoint are required")
 	}

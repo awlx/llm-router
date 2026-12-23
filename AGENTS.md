@@ -21,6 +21,17 @@ image includes these commands.
   Use a separate Compose project or follow the native instructions below.
   Do not restart an existing service or run live inference without approval.
 
+## One-line onboarding
+
+For a single backend, prefer the [native or Docker quick start](docs/federation.md#one-line-onboarding).
+Use `contribute -h` to confirm support for `-hub` and `-state`. Ask the
+operator to export `LLM_HUB_KEY` and the independently approved
+`LLM_HUB_PIN` and run the command in a private terminal. Do not capture
+stdout: the first run prints the personal inference key once. For Docker
+use `--log-driver none` and a dedicated writable state mount. Keep the
+same mount on restart. Do not replace an existing identity automatically.
+For multiple backends or accounts without sponsorship use the setup below.
+
 ## Docker Compose
 
 Run as a non-root user with Docker access. From the repository root:
@@ -117,8 +128,9 @@ outbound streams. Neither requires an inbound connection from the hub.
 
 ## Optional sponsored user
 
-Only if the hub operator granted `-allow-sponsor`, the contributor operator
-can run this command in a **private terminal**. It prints a key once.
+New contributors can sponsor one user by default. Existing accounts keep
+their setting. For manual setup only, confirm `allow_sponsor=true` and have
+the contributor operator run this command in a **private terminal**. It prints a key once.
 
 ```sh
 router_cli sponsors add -file /etc/llm-router/sponsors.json -name operator
