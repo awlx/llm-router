@@ -1,16 +1,46 @@
 # LLM Router
 
-Use one API address for several model servers.
-The router reads each server's model list and sends requests to the matching server.
+Use one OpenAI-compatible API for your own model servers, or run a hub
+to **share local models with friends**.
+
+## Share models with friends
+
+You run a coding model. A friend runs a vision model. With **hub mode**,
+you can both use either model without loading it on both machines.
+One person hosts the hub. The hub itself needs no GPU.
+
+```mermaid
+flowchart LR
+    Hub["Shared hub behind HAProxy"]
+    You["Your PC · coding model"] -->|Outbound gRPC over TLS| Hub
+    Friend["Friend's PC · vision model"] -->|Outbound gRPC over TLS| Hub
+    Hub <-->|HTTPS + user key| Apps["Your group's chat apps and IDEs"]
+```
+
+Each contributor chooses which models to share and how many requests to
+run at once. The hub sends work back over the connections shown above.
+**Contributors need no inbound ports or port forwarding.**
+
+Already use LLM Router? [Import hub models](docs/federation.md#import-hub-models)
+and keep your clients' API address. Select `hub/vision` to use a friend's
+`vision` model. Local requests never fall back to the hub.
+
+**Share with people you trust.** The hub operator and the contributor
+who runs your request can read the prompt and response.
+
+[Set up a hub](docs/federation.md#set-up-the-hub) ·
+[Join with the CLI or Docker](docs/federation.md#one-line-onboarding)
+
+## Route local requests
+
+No hub is required. The router reads each server's model list and sends
+requests to the matching server.
 
 - Works with vLLM, TensorFold and LM Studio.
 - Keeps model names and request bodies unchanged by default. Optional [auto routing](#auto-routing) changes only the `model` field; optional [prefix cache helpers](#prefix-cache-helpers) sort tool schemas.
 - Supports streaming, chat completions, completions, responses and embeddings.
 - Rejects duplicate model IDs instead of choosing a server.
 - Returns errors in the OpenAI error format.
-- Optional [inference hub](docs/federation.md): share selected models over outbound gRPC streams. Contributors need no inbound ports.
-- [One-line onboarding](docs/federation.md#one-line-onboarding) for hub operators and contributors (native CLI or Docker).
-- [Import hub models](docs/federation.md#import-hub-models) on the existing local API. Only requests for explicitly prefixed models go to the hub.
 
 ## Install
 
