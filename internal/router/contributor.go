@@ -266,8 +266,15 @@ func (r *Router) executeJob(ctx context.Context, send func(*pb.Reply) error, job
 	if up == nil {
 		return deny(503)
 	}
+	body := job.Body
+	if up.config.ModelPrefix != "" {
+		var err error
+		if body, err = setModelField(job.Body, up.upstreamModel(job.Model)); err != nil {
+			return deny(403)
+		}
+	}
 	// Never forward a URL, credentials, or arbitrary headers supplied by the hub.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, up.config.URL+job.Path, bytes.NewReader(job.Body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, up.config.URL+job.Path, bytes.NewReader(body))
 	if err != nil {
 		return deny(502)
 	}

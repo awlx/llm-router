@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/awlx/llm-router/internal/config"
 )
@@ -39,6 +40,27 @@ func readModel(request *http.Request, maxBytes int64) (string, []byte, error) {
 		return "", nil, errors.New("valid JSON model field is required")
 	}
 	return identity.Model, body, nil
+}
+
+// setModelField returns body with its model field set to model. It rejects a body with
+// more than one model field in different letter case, which decoders resolve differently.
+func setModelField(body []byte, model string) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	found := false
+	for key := range fields {
+		if strings.EqualFold(key, "model") {
+			if found {
+				return nil, errors.New("ambiguous model field")
+			}
+			found = true
+			delete(fields, key)
+		}
+	}
+	fields["model"], _ = json.Marshal(model)
+	return marshalJSONNoEscapeHTML(fields)
 }
 
 func callerAuthScope(request *http.Request, caller principal) string {
@@ -154,6 +176,17 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 	if r.hub != nil {
 		r.hub.forward(writer, request, model, body, authScope, observation, caller.source)
 		return
+	}
+	if upstream.config.ModelPrefix != "" {
+		updated, err := setModelField(body, upstream.upstreamModel(model))
+		if err != nil {
+			observation.model, observation.outcome = model, "invalid_request"
+			writeError(writer, http.StatusBadRequest, "valid JSON object with one model field is required", "invalid_request_error", "invalid_request")
+			return
+		}
+		body = updated
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		request.ContentLength = int64(len(body))
 	}
 	r.observePrefix(request.URL.Path, authScope, convID, upstream.config.Name, model, body, observation)
 	r.forward(writer, request, upstream, model, observation, caller)
