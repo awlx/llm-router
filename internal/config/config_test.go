@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -79,6 +80,27 @@ func TestLoadConfigAPIKeyEnv(t *testing.T) {
 	write(`{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2","api_key":"x","api_key_env":"TEST_BACKEND_KEY"}]}`)
 	if _, err := Load(path); err == nil {
 		t.Fatal("expected api_key and api_key_env conflict error")
+	}
+}
+
+func TestLoadConfigModelPrefix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "router.json")
+	load := func(prefix string) (Config, error) {
+		config := `{"listen":"127.0.0.1:1","endpoints":[{"name":"a","url":"http://127.0.0.1:2","model_prefix":` + strconv.Quote(prefix) + `}]}`
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	for _, prefix := range []string{"annika/", "remote-", "ä/", strings.Repeat("p", 64)} {
+		if config, err := load(prefix); err != nil || config.Endpoints[0].ModelPrefix != prefix {
+			t.Fatalf("%q: config=%+v err=%v", prefix, config, err)
+		}
+	}
+	for _, prefix := range []string{"two words/", "tab\t", "new\nline", "\u0000", strings.Repeat("p", 65)} {
+		if _, err := load(prefix); err == nil {
+			t.Fatalf("%q: expected model_prefix error", prefix)
+		}
 	}
 }
 

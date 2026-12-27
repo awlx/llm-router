@@ -416,7 +416,7 @@ func (a *autoRouter) askSelector(ctx context.Context, selector *endpoint, task s
 		fmt.Fprintf(&instructions, "%d: %s\n", i+1, candidate.description)
 	}
 	payload, err := json.Marshal(map[string]any{
-		"model": a.config.SelectorModel, "max_tokens": 32, "temperature": 0, "stream": false,
+		"model": selector.upstreamModel(a.config.SelectorModel), "max_tokens": 32, "temperature": 0, "stream": false,
 		"messages": []map[string]string{
 			{"role": "system", "content": instructions.String()},
 			{"role": "user", "content": task},
@@ -632,7 +632,7 @@ func (r *Router) routeAuto(writer http.ResponseWriter, request *http.Request, bo
 			observation.toolsCanonicalized = changed
 		}
 	}
-	fields["model"], _ = json.Marshal(model)
+	fields["model"], _ = json.Marshal(candidate.upstream.upstreamModel(model))
 	body, err = marshalJSONNoEscapeHTML(fields)
 	if err != nil {
 		result = "invalid"
