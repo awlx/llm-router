@@ -109,10 +109,26 @@ func (r *Router) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if r.cors(writer, request) {
 		return
 	}
+	messages := request.Method == http.MethodPost && isMessagesPath(request.URL.Path)
+	if messages {
+		keys, auth := request.Header.Values("X-Api-Key"), request.Header.Values("Authorization")
+		if len(keys) > 1 || len(auth) > 1 || (len(keys) == 1 && (keys[0] == "" || len(auth) != 0)) {
+			messageError(writer, 401, "supply one API key")
+			return
+		}
+		if len(keys) == 1 {
+			request.Header.Set("Authorization", "Bearer "+keys[0])
+		}
+		request.Header.Del("X-Api-Key")
+	}
 	caller, status := r.authenticate(request)
 	switch status {
 	case authUnauthorized:
 		writer.Header().Set("WWW-Authenticate", `Bearer realm="llm-router"`)
+		if messages {
+			messageError(writer, 401, "missing or invalid API key")
+			return
+		}
 		writeError(writer, http.StatusUnauthorized, "missing or invalid API key", "invalid_request_error", "invalid_api_key")
 		return
 	case authForbidden:
@@ -141,7 +157,7 @@ func (r *Router) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		r.model(writer, strings.TrimPrefix(request.URL.Path, "/v1/models/"), caller)
-	case request.Method == http.MethodPost && proxyRoutes[request.URL.Path]:
+	case messages || request.Method == http.MethodPost && proxyRoutes[request.URL.Path]:
 		r.proxy(writer, request, caller)
 	default:
 		writeError(writer, http.StatusNotFound, "route not found", "invalid_request_error", "not_found")
