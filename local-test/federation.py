@@ -95,10 +95,12 @@ def test(directory, stack):
     launch("haproxy", "-db", "-f", "haproxy.cfg")
     context = ssl.create_default_context(cafile=str(cert))
 
-    def request(key, path="/v1/models", body=None):
+    def request(key, path="/v1/models", body=None, messages=False):
         conn = http.client.HTTPSConnection(HOST, public, timeout=4, context=context)
         headers = {"Host": "hub.example.org", "Content-Type": "application/json"}
-        if key:
+        if key and messages:
+            headers["x-api-key"] = key
+        elif key:
             headers["Authorization"] = "Bearer " + key
         try:
             conn.request("GET" if body is None else "POST", path, body, headers)
@@ -152,6 +154,12 @@ def test(directory, stack):
             assert b'llm_router_contributor_connected 1' in data
             assert b'llm_router_contributor_requests_total{code="200",endpoint="local",model="demo",outcome="completed",route="/v1/chat/completions"} 2' in data.splitlines()
             assert b'llm_router_requests_total{' not in data
+    prompt = '{"model":"demo","max_tokens":8,"messages":[{"role":"user","content":"Hello"}]}'
+    assert request(user, "/v1/chat/completions", prompt, messages=True)[0] == 401
+    status, body = request(user, "/v1/messages/count_tokens", prompt, messages=True)
+    assert status == 200 and json.loads(body)["input_tokens"] > 0
+    status, body = request(user, "/v1/messages", prompt, messages=True)
+    assert status == 200 and json.loads(body)["content"] == [{"type": "text", "text": "ok-from-demo"}]
     stop(contributor)
     wait_for(401)
     assert json.loads(request(user)[1])["data"] == []
@@ -193,6 +201,11 @@ def test(directory, stack):
     conn.request("POST", "/v1/chat/completions", '{"model":"hub/remote"}')
     response = conn.getresponse()
     assert response.status == 200 and b"ok-from-remote" in response.read()
+    conn.close()
+    conn = http.client.HTTPConnection(HOST, local, timeout=5)
+    conn.request("POST", "/v1/messages", prompt.replace('"demo"', '"hub/remote"'))
+    reply = conn.getresponse()
+    assert reply.status == 200 and json.loads(reply.read())["content"][0]["text"] == "ok-from-remote"
     conn.close()
     print("PASS: TLS, HAProxy, gRPC, discovery, sponsored inference, disconnect, restart and model import")
 

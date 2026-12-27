@@ -39,8 +39,9 @@ requests to the matching server.
 - Works with vLLM, TensorFold and LM Studio.
 - Keeps model names and request bodies unchanged by default. Optional [auto routing](#auto-routing) changes only the `model` field; optional [prefix cache helpers](#prefix-cache-helpers) sort tool schemas.
 - Supports streaming, chat completions, completions, responses and embeddings.
+- Accepts [Anthropic Messages](docs/messages.md) and converts them to chat completions, including streaming and custom tools.
 - Rejects duplicate model IDs instead of choosing a server.
-- Returns errors in the OpenAI error format.
+- Returns OpenAI errors on OpenAI routes and Anthropic errors on Messages routes.
 
 ## Install
 

@@ -65,6 +65,12 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 	writer, observation := r.observe(writer, request)
 	observation.guest = caller.guestName()
 	defer observation.finish(request)
+	var adapter *messageWriter
+	if isMessagesPath(request.URL.Path) {
+		adapter = &messageWriter{dst: writer, header: make(http.Header)}
+		writer = adapter
+		defer adapter.finish()
+	}
 	maxBytes := r.config.MaxRequestBytes
 	if caller.limits != nil {
 		if allowed, retryAfter := caller.limits.allowRate(caller.guest.name, caller.guest.requestsPerMinute); !allowed {
@@ -99,6 +105,49 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 		observation.outcome = "model_not_allowed"
 		writeError(writer, http.StatusForbidden, fmt.Sprintf("model %q is not allowed for this API key", model), "invalid_request_error", "model_not_allowed")
 		return
+	}
+	if adapter != nil {
+		count := request.URL.Path == countPath
+		if catalog := r.catalog(); catalog != nil && r.visibleImport(r.currentSnapshot(), model, catalog.models[model]) && !caller.allowsImport(model) {
+			observation.outcome = "model_not_allowed"
+			writeError(writer, 403, "model not allowed", "invalid_request_error", "model_not_allowed")
+			return
+		}
+		chat, stream, estimate, err := translateMessages(body, model, count)
+		if err != nil {
+			writeError(writer, 400, err.Error(), "invalid_request_error", "invalid_request")
+			return
+		}
+		if count {
+			s := r.currentSnapshot()
+			catalog := r.catalog()
+			if s.documents[model] == nil && !(model == config.AutoModel && r.auto != nil && autoNameFree(s)) && !(catalog != nil && r.visibleImport(s, model, catalog.models[model])) {
+				writeError(writer, 404, "model not found", "invalid_request_error", "model_not_found")
+				return
+			}
+			observation.model, observation.outcome = model, "completed"
+			adapter.count(estimate)
+			return
+		}
+		if int64(len(chat)) > maxBytes {
+			writeError(writer, 413, "translated request is too large", "invalid_request_error", "request_too_large")
+			return
+		}
+		adapter.model, adapter.stream, adapter.estimate = model, stream, estimate
+		body = chat
+		request = request.Clone(request.Context())
+		request.URL.Path = "/v1/chat/completions"
+		request.URL.RawPath, request.URL.RawQuery = "", ""
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		request.ContentLength = int64(len(body))
+		request.Trailer = nil
+		headers := http.Header{"Content-Type": {"application/json"}}
+		for _, key := range []string{"Authorization", conversationHeader} {
+			for _, v := range request.Header.Values(key) {
+				headers.Add(key, v)
+			}
+		}
+		request.Header = headers
 	}
 	authScope := callerAuthScope(request, caller)
 	if r.forwardImport(writer, request, caller, model, body, observation) {
@@ -164,7 +213,7 @@ func (r *Router) forward(writer http.ResponseWriter, request *http.Request, upst
 	inflight := r.metrics.inflight.WithLabelValues(upstream.config.Name, model)
 	inflight.Inc()
 	defer inflight.Dec()
-	if r.config.ClientAPIKey != "" || caller.kind == principalGuest {
+	if r.config.ClientAPIKey != "" || caller.kind == principalGuest || isMessagesPath(observation.route) {
 		// Do not send the router or guest API key to the server. An endpoint api_key is set again by the proxy.
 		request.Header.Del("Authorization")
 	}
