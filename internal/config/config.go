@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"unicode"
 )
 
 // EndpointConfig describes one OpenAI-compatible model server.
@@ -20,6 +21,25 @@ type EndpointConfig struct {
 	APIKey string `json:"api_key,omitempty"`
 	// APIKeyEnv names an environment variable that contains the API key.
 	APIKeyEnv string `json:"api_key_env,omitempty"`
+	// ModelPrefix is added to every model ID that the endpoint lists. The router removes it
+	// from the model field before it forwards a request, so the endpoint sees its own IDs.
+	ModelPrefix string `json:"model_prefix,omitempty"`
+}
+
+// maxModelPrefixLength is the longest accepted endpoints[].model_prefix.
+const maxModelPrefixLength = 64
+
+// validModelPrefix reports whether prefix is 1 to maxModelPrefixLength printable characters without spaces.
+func validModelPrefix(prefix string) bool {
+	if prefix == "" || len(prefix) > maxModelPrefixLength {
+		return false
+	}
+	for _, char := range prefix {
+		if !unicode.IsPrint(char) || unicode.IsSpace(char) {
+			return false
+		}
+	}
+	return true
 }
 
 // Config is the router configuration.
@@ -184,6 +204,9 @@ func Complete(config Config) (Config, error) {
 		names[item.Name] = true
 		if item.APIKey != "" && item.APIKeyEnv != "" {
 			return Config{}, fmt.Errorf("endpoint %q: set api_key or api_key_env, not both", item.Name)
+		}
+		if item.ModelPrefix != "" && !validModelPrefix(item.ModelPrefix) {
+			return Config{}, fmt.Errorf("endpoint %q: model_prefix must be 1 to %d printable characters without spaces", item.Name, maxModelPrefixLength)
 		}
 		if item.APIKeyEnv != "" {
 			key := os.Getenv(item.APIKeyEnv)

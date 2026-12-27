@@ -31,6 +31,11 @@ type endpoint struct {
 	proxy  *httputil.ReverseProxy
 }
 
+// upstreamModel returns the ID that the endpoint itself uses for a routed model ID.
+func (e *endpoint) upstreamModel(model string) string {
+	return strings.TrimPrefix(model, e.config.ModelPrefix)
+}
+
 type registrySnapshot struct {
 	models    map[string]*endpoint
 	conflicts map[string][]string

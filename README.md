@@ -37,9 +37,9 @@ No hub is required. The router reads each server's model list and sends
 requests to the matching server.
 
 - Works with vLLM, TensorFold and LM Studio.
-- Keeps model names and request bodies unchanged by default. Optional [auto routing](#auto-routing) changes only the `model` field; optional [prefix cache helpers](#prefix-cache-helpers) sort tool schemas.
+- Keeps model names and request bodies unchanged by default. Optional [auto routing](#auto-routing) and [model prefixes](#model-prefixes) change only the `model` field; optional [prefix cache helpers](#prefix-cache-helpers) sort tool schemas.
 - Supports streaming, chat completions, completions, responses and embeddings.
-- Rejects duplicate model IDs instead of choosing a server.
+- Rejects duplicate model IDs instead of choosing a server. A [model prefix](#model-prefixes) keeps the IDs of two servers apart.
 - Returns errors in the OpenAI error format.
 
 ## Install
@@ -171,6 +171,7 @@ Run `llm-router -version` to show the installed version.
 | `endpoints[].url` | | Server address. The router removes a trailing `/v1`. |
 | `endpoints[].api_key` | | API key for a server that needs authentication, for example vLLM with `--api-key`. |
 | `endpoints[].api_key_env` | | Name of an environment variable that contains the API key. Use this or `api_key`, not both. |
+| `endpoints[].model_prefix` | | Text added to the front of every model ID of this server, for example `friend/`. See [Model prefixes](#model-prefixes). |
 | `client_api_key` | | Admin API key for clients. Clients send `Authorization: Bearer <key>`. The environment variable `LLM_ROUTER_API_KEY` has priority. |
 | `guests_file` | | Path to a read-only JSON file of named guest API keys and limits. See [Guest API keys](#guest-api-keys). |
 | `guests_max_in_flight` | `0` | Shared concurrent inference limit across all guest keys. `0` disables the shared cap. Requires `guests_file`. |
@@ -184,6 +185,28 @@ Run `llm-router -version` to show the installed version.
 If a server has an API key, the router sends `Authorization: Bearer <key>`
 to that server. This replaces the `Authorization` header of the client for
 that server only. For other servers, the router sends the client header unchanged.
+
+## Model prefixes
+
+Two servers can list the same model ID, for example your own server and a
+friend's router. The router rejects a duplicate ID. To keep both, give one
+server a prefix:
+
+```json
+{"name": "friend", "url": "https://router.example.org", "api_key_env": "FRIEND_KEY", "model_prefix": "friend/"}
+```
+
+- `GET /v1/models` lists the friend's `glm` as `friend/glm`. Your own `glm`
+  keeps its name.
+- Clients select `friend/glm`. The router removes the prefix from the
+  `model` field and sends `glm` to that server. It changes nothing else in
+  the request. Requests to servers without a prefix are forwarded unchanged.
+- Responses come back unchanged, so their `model` field shows `glm`.
+- Use the prefixed ID everywhere else in the configuration: guest
+  `allowed_models`, `model_metadata`, `auto_routing` candidates and
+  selector, and a contributor's `offer_models`.
+- The prefix has 1 to 64 printable characters without spaces. Do not use a
+  contributor's `import_prefix`, which is reserved for hub models.
 
 ## Auto routing
 

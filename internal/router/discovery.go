@@ -30,6 +30,25 @@ func (r *Router) withMetadata(id string, raw json.RawMessage) json.RawMessage {
 	return merged
 }
 
+// withModelID returns the model document with its id replaced, or nil if it is not a JSON object.
+func withModelID(raw json.RawMessage, id string) json.RawMessage {
+	var document map[string]json.RawMessage
+	if json.Unmarshal(raw, &document) != nil {
+		return nil
+	}
+	for key := range document {
+		if strings.EqualFold(key, "id") {
+			delete(document, key)
+		}
+	}
+	document["id"], _ = json.Marshal(id)
+	renamed, err := json.Marshal(document)
+	if err != nil {
+		return nil
+	}
+	return renamed
+}
+
 // Discover queries all endpoints once and replaces the routing table.
 func (r *Router) Discover() {
 	if r.hub != nil {
@@ -76,9 +95,16 @@ func (r *Router) Discover() {
 			documents := map[string]json.RawMessage{}
 			for _, raw := range document.Data {
 				var identity modelIdentity
-				if json.Unmarshal(raw, &identity) == nil && identity.ID != "" {
-					documents[identity.ID] = r.withMetadata(identity.ID, append(json.RawMessage(nil), raw...))
+				if json.Unmarshal(raw, &identity) != nil || identity.ID == "" {
+					continue
 				}
+				id, doc := item.config.ModelPrefix+identity.ID, append(json.RawMessage(nil), raw...)
+				if item.config.ModelPrefix != "" {
+					if doc = withModelID(doc, id); doc == nil {
+						continue
+					}
+				}
+				documents[id] = r.withMetadata(id, doc)
 			}
 			outcome = "success"
 			results <- result{endpoint: item, documents: documents}
