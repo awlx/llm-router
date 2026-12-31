@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestHubModelReservations(t *testing.T) {
 	offer := &pb.Offer{Models: []string{"a", "b", "c", "d", "e"}, Slots: 8, ModelSlots: map[string]uint32{"a": 4, "e": 1}}
 	n.models = n.acceptedModels(offer, 8)
 	reserve := func(id string) *worker {
-		w, _ := h.reserve(&dispatch{job: &pb.Job{Model: id}}, "", nil)
+		w, _ := h.reserve(&dispatch{ctx: context.Background(), job: &pb.Job{Model: id}}, "", nil)
 		if w != nil {
 			<-w.jobs
 		}

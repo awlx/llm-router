@@ -40,6 +40,8 @@ func (c *Config) ValidateImports() error {
 }
 
 type Hub struct {
+	QueueTimeoutSeconds     int    `json:"queue_timeout_seconds,omitempty"`
+	MaxQueuePerModel        int    `json:"max_queue_per_model,omitempty"`
 	UsersFile               string `json:"users_file"`
 	Listen                  string `json:"listen"`
 	ContributorsFile        string `json:"contributors_file"`
@@ -103,6 +105,9 @@ func (c *Config) validateFederation() error {
 		}
 		if h.Scheduling != "" && h.Scheduling != "least_loaded" {
 			return errors.New("hub scheduling must be least_loaded")
+		}
+		if (h.QueueTimeoutSeconds == 0) != (h.MaxQueuePerModel == 0) || h.QueueTimeoutSeconds < 0 || h.QueueTimeoutSeconds > 3600 || h.MaxQueuePerModel < 0 || h.MaxQueuePerModel > 1024 {
+			return errors.New("hub: disable both queue settings or set queue_timeout_seconds to 1..3600 and max_queue_per_model to 1..1024")
 		}
 	}
 	if n := c.Contributor; n != nil {

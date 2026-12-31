@@ -29,6 +29,7 @@ type hub struct {
 	mu     sync.Mutex
 	keys   map[string]*guestEntry
 	nodes  map[string]*node
+	queues map[string][]chan struct{}
 	next   uint64
 }
 
@@ -135,6 +136,7 @@ func (h *hub) publish() {
 	r.mu.Lock()
 	r.snapshot = s
 	r.mu.Unlock()
+	h.wakeQueues()
 }
 
 func (h *hub) remove(n *node) {
@@ -253,10 +255,13 @@ func (h *hub) CheckIn(stream pb.Federation_CheckInServer) error {
 			h.mu.Lock()
 			n.sponsor = sponsor
 			n.wantImports = offer.WantImports && n.key.allowSponsor
+			slotsChanged := n.slots != slots
 			n.slots, n.local, n.last = slots, int(offer.LocalLoad), time.Now()
 			if !reflect.DeepEqual(models, n.models) {
 				n.models = models
 				h.publish()
+			} else if slotsChanged {
+				h.wakeQueues()
 			}
 			ack := &pb.Lease{Session: n.session, Slots: uint32(slots), HeartbeatSeconds: uint32(timeout / time.Second / 3)}
 			h.fillImports(n, ack)
@@ -373,6 +378,7 @@ func (h *hub) exchange(stream pb.Federation_WorkerServer, n *node, w *worker, d 
 				h.mu.Lock()
 				n.active--
 				n.workers[w] = ""
+				h.wakeQueues()
 				h.mu.Unlock()
 			}
 			select {
@@ -424,14 +430,10 @@ func (n *node) modelActive(id string) int {
 	return count
 }
 
-func (h *hub) reserve(d *dispatch, affinity string, source *node) (*worker, string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// reserveLocked assigns a worker exactly once. The caller holds h.mu.
+func (h *hub) reserveLocked(d *dispatch, affinity string, source *node) (*worker, string) {
 	var best *node
 	var selected *worker
-	if source != nil && !h.canImport(source) {
-		return nil, ""
-	}
 	for _, n := range h.nodes {
 		if n == source {
 			continue
@@ -472,6 +474,9 @@ func (h *hub) forward(writer http.ResponseWriter, req *http.Request, model strin
 	w, name := h.reserve(d, affinity, source)
 	o.model = model
 	if w == nil {
+		if ctx.Err() != nil {
+			return
+		}
 		o.outcome = "concurrency_limited"
 		writer.Header().Set("Retry-After", "1")
 		writeError(writer, 429, "no available contributor slot", "rate_limit_error", "concurrency_limit_exceeded")
