@@ -41,6 +41,71 @@ func waitPool(t *testing.T, ok func() bool) {
 	}
 }
 
+func TestHubQueue(t *testing.T) {
+	cfg := &config.Hub{HeartbeatTimeoutSeconds: 45, QueueTimeoutSeconds: 120, MaxQueuePerModel: 2}
+	w := &worker{jobs: make(chan *dispatch, 1)}
+	n := &node{key: &guestEntry{name: "example"}, slots: 1, last: time.Now(), models: map[string]int{"m": 0, "other": 1}, workers: map[*worker]string{w: ""}}
+	h := &hub{router: &Router{config: config.Config{Hub: cfg}}, nodes: map[string]*node{"example": n}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	enqueue := func(ctx context.Context, id string, depth int) <-chan *worker {
+		result := make(chan *worker, 1)
+		go func() {
+			got, _ := h.reserve(&dispatch{ctx: ctx, job: &pb.Job{Model: "m", Body: []byte(id)}}, "", nil)
+			result <- got
+		}()
+		waitPool(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.queues["m"]) == depth })
+		return result
+	}
+	canceled, stop := context.WithCancel(ctx)
+	defer stop()
+	head := enqueue(canceled, "cancel", 1)
+	first := enqueue(ctx, "first", 2)
+	if got, _ := h.reserve(&dispatch{ctx: ctx, job: &pb.Job{Model: "m"}}, "", nil); got != nil {
+		t.Fatal("accepted overflow")
+	}
+	stop()
+	select {
+	case got := <-head:
+		if got != nil {
+			t.Fatal("dispatched canceled request")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not free queue space")
+	}
+	second := enqueue(ctx, "second", 2)
+	if got, _ := h.reserve(&dispatch{ctx: ctx, job: &pb.Job{Model: "other"}}, "", nil); got != w {
+		t.Fatal("blocked unrelated model")
+	}
+	<-w.jobs
+	for i, result := range []<-chan *worker{first, second} {
+		h.mu.Lock()
+		n.active = 0
+		n.workers[w] = ""
+		n.models["m"] = 1
+		h.wakeQueues()
+		h.mu.Unlock()
+		select {
+		case got := <-result:
+			if got != w || string((<-w.jobs).job.Body) != []string{"first", "second"}[i] {
+				t.Fatal("wrong dispatch order")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("queue did not advance")
+		}
+	}
+}
+
+func TestHubQueueTimeout(t *testing.T) {
+	h := &hub{router: &Router{config: config.Config{Hub: &config.Hub{QueueTimeoutSeconds: 1, MaxQueuePerModel: 1}}}}
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	h.forward(rec, httptest.NewRequest("POST", "/", nil), "m", nil, "", &requestObservation{}, nil)
+	if time.Since(start) < time.Second || rec.Code != 429 || rec.Header().Get("Retry-After") == "" || len(h.queues) != 0 {
+		t.Fatal("expected timeout with retry hint and queue cleanup")
+	}
+}
+
 func TestFederation(t *testing.T) {
 	dir := t.TempDir()
 	user, key := account(t, config.Users, "alice", "m")

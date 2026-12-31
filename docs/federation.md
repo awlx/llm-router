@@ -205,7 +205,8 @@ llm-router contributors update -config hub.json -name alice -max-in-flight 8 -ma
 
 Reload the hub account file. The smaller hub and contributor limits win.
 User limits stay separate. Busy models stay in `GET /v1/models`; if all
-providers are busy, inference returns `429` with `Retry-After`. A withdrawn
+providers are busy, inference waits if queuing is enabled. Otherwise it
+returns `429` with `Retry-After`. A withdrawn
 model disappears when no connected worker offers it. Older contributors
 can still pause their entire pool. Upgrade the hub first.
 
@@ -322,7 +323,27 @@ It uses available slots, relative load and response latency. Reuse a
 16–128 character `X-LLM-Conversation-ID` (letters, digits, `_`, `-`) for
 best-effort affinity among available contributors. Send full conversation
 history. The hub does not transfer server-side state or replay requests.
-When all slots are busy it returns `429` with `Retry-After`.
+
+### Waiting for a worker
+
+By default, the hub returns `429` immediately when all eligible slots are busy.
+To queue up to 10 requests per model for up to 120 seconds, add these fields
+to the `hub` object and restart the hub:
+
+```json
+{
+  "queue_timeout_seconds": 120,
+  "max_queue_per_model": 10
+}
+```
+
+Set both values (1–3600 seconds and 1–1024 requests) or omit both.
+Each model has a first-in, first-out queue. Waiting requests hold their user
+or sponsor slot, but no worker. The hub keeps request bodies in memory.
+A disconnect removes the request. A full queue or an expired wait returns
+`429` with `Retry-After`. User limits still apply immediately.
+Allow time for both the wait and inference in client and proxy timeouts.
+`llm_router_federation_queued` reports the depth of each nonempty queue.
 
 Monitor `llm_router_federation_nodes`, `llm_router_federation_slots`,
 `llm_router_federation_in_flight`, `llm_router_federation_heartbeat_timestamp_seconds`

@@ -89,6 +89,8 @@ func TestHubConfigRequiresSeparateNamedUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, data := range []string{
+		`{"hub":{"users_file":"users.json","contributors_file":"nodes.json","queue_timeout_seconds":120}}`,
+		`{"hub":{"users_file":"users.json","contributors_file":"nodes.json","max_queue_per_model":10}}`,
 		`{"hub":{"contributors_file":"nodes.json"}}`,
 		`{"hub":{"contributors_file":"users.json","users_file":"./users.json"}}`,
 		`{` + hub + `,"guests_file":"guests.json"}`,

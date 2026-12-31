@@ -3,6 +3,7 @@ package router
 import "github.com/prometheus/client_golang/prometheus"
 
 var (
+	hubQueued     = prometheus.NewDesc("llm_router_federation_queued", "Requests waiting for an eligible worker.", []string{"model"}, nil)
 	hubNodes      = prometheus.NewDesc("llm_router_federation_nodes", "Connected contributors.", nil, nil)
 	hubSlots      = prometheus.NewDesc("llm_router_federation_slots", "Connected worker slots.", []string{"contributor"}, nil)
 	hubBusy       = prometheus.NewDesc("llm_router_federation_in_flight", "Reserved worker slots.", []string{"contributor"}, nil)
@@ -12,6 +13,7 @@ var (
 )
 
 func (h *hub) Describe(ch chan<- *prometheus.Desc) {
+	ch <- hubQueued
 	ch <- hubNodes
 	ch <- hubSlots
 	ch <- hubBusy
@@ -24,6 +26,9 @@ func (h *hub) Collect(ch chan<- prometheus.Metric) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ch <- prometheus.MustNewConstMetric(hubNodes, prometheus.GaugeValue, float64(len(h.nodes)))
+	for model, q := range h.queues {
+		ch <- prometheus.MustNewConstMetric(hubQueued, prometheus.GaugeValue, float64(len(q)), model)
+	}
 	for name, n := range h.nodes {
 		ch <- prometheus.MustNewConstMetric(hubSlots, prometheus.GaugeValue, float64(len(n.workers)), name)
 		ch <- prometheus.MustNewConstMetric(hubBusy, prometheus.GaugeValue, float64(n.active), name)
