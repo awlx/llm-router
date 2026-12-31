@@ -62,6 +62,7 @@ func newRouterMetrics(owner *Router) *routerMetrics {
 	registry := prometheus.NewRegistry()
 	if owner.config.Contributor != nil {
 		result.contributor = newContributorMetrics(registry)
+		registry.MustRegister(modelSlotCollector{owner})
 	}
 	registry.MustRegister(result.requests, result.duration, result.headers, result.firstByte, result.responseBytes, result.requestBytes, result.requestSize, result.responseSize, result.inflight, result.discoveries, result.discoveryDuration, &discoveryCollector{owner: owner})
 	if owner.auto != nil {

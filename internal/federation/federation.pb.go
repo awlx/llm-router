@@ -22,13 +22,15 @@ const (
 )
 
 type Offer struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Models        []string               `protobuf:"bytes,1,rep,name=models,proto3" json:"models,omitempty"`
-	Slots         uint32                 `protobuf:"varint,2,opt,name=slots,proto3" json:"slots,omitempty"`
-	LocalLoad     uint32                 `protobuf:"varint,3,opt,name=local_load,json=localLoad,proto3" json:"local_load,omitempty"`
-	Draining      bool                   `protobuf:"varint,4,opt,name=draining,proto3" json:"draining,omitempty"`
-	Sponsor       *Sponsor               `protobuf:"bytes,5,opt,name=sponsor,proto3" json:"sponsor,omitempty"`
-	WantImports   bool                   `protobuf:"varint,6,opt,name=want_imports,json=wantImports,proto3" json:"want_imports,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Models      []string               `protobuf:"bytes,1,rep,name=models,proto3" json:"models,omitempty"`
+	Slots       uint32                 `protobuf:"varint,2,opt,name=slots,proto3" json:"slots,omitempty"`
+	LocalLoad   uint32                 `protobuf:"varint,3,opt,name=local_load,json=localLoad,proto3" json:"local_load,omitempty"`
+	Draining    bool                   `protobuf:"varint,4,opt,name=draining,proto3" json:"draining,omitempty"`
+	Sponsor     *Sponsor               `protobuf:"bytes,5,opt,name=sponsor,proto3" json:"sponsor,omitempty"`
+	WantImports bool                   `protobuf:"varint,6,opt,name=want_imports,json=wantImports,proto3" json:"want_imports,omitempty"`
+	// Missing IDs use the shared slot limit. Zero pauses dispatch, not discovery.
+	ModelSlots    map[string]uint32 `protobuf:"bytes,7,rep,name=model_slots,json=modelSlots,proto3" json:"model_slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -103,6 +105,13 @@ func (x *Offer) GetWantImports() bool {
 		return x.WantImports
 	}
 	return false
+}
+
+func (x *Offer) GetModelSlots() map[string]uint32 {
+	if x != nil {
+		return x.ModelSlots
+	}
+	return nil
 }
 
 type Sponsor struct {
@@ -405,7 +414,7 @@ var File_internal_federation_federation_proto protoreflect.FileDescriptor
 
 const file_internal_federation_federation_proto_rawDesc = "" +
 	"\n" +
-	"$internal/federation/federation.proto\x12\rfederation.v1\"\xc5\x01\n" +
+	"$internal/federation/federation.proto\x12\rfederation.v1\"\xcb\x02\n" +
 	"\x05Offer\x12\x16\n" +
 	"\x06models\x18\x01 \x03(\tR\x06models\x12\x14\n" +
 	"\x05slots\x18\x02 \x01(\rR\x05slots\x12\x1d\n" +
@@ -413,7 +422,12 @@ const file_internal_federation_federation_proto_rawDesc = "" +
 	"local_load\x18\x03 \x01(\rR\tlocalLoad\x12\x1a\n" +
 	"\bdraining\x18\x04 \x01(\bR\bdraining\x120\n" +
 	"\asponsor\x18\x05 \x01(\v2\x16.federation.v1.SponsorR\asponsor\x12!\n" +
-	"\fwant_imports\x18\x06 \x01(\bR\vwantImports\"8\n" +
+	"\fwant_imports\x18\x06 \x01(\bR\vwantImports\x12E\n" +
+	"\vmodel_slots\x18\a \x03(\v2$.federation.v1.Offer.ModelSlotsEntryR\n" +
+	"modelSlots\x1a=\n" +
+	"\x0fModelSlotsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"8\n" +
 	"\aSponsor\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\bkey_hash\x18\x02 \x01(\tR\akeyHash\"\xac\x01\n" +
@@ -455,27 +469,29 @@ func file_internal_federation_federation_proto_rawDescGZIP() []byte {
 	return file_internal_federation_federation_proto_rawDescData
 }
 
-var file_internal_federation_federation_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_internal_federation_federation_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_internal_federation_federation_proto_goTypes = []any{
 	(*Offer)(nil),   // 0: federation.v1.Offer
 	(*Sponsor)(nil), // 1: federation.v1.Sponsor
 	(*Lease)(nil),   // 2: federation.v1.Lease
 	(*Job)(nil),     // 3: federation.v1.Job
 	(*Reply)(nil),   // 4: federation.v1.Reply
+	nil,             // 5: federation.v1.Offer.ModelSlotsEntry
 }
 var file_internal_federation_federation_proto_depIdxs = []int32{
 	1, // 0: federation.v1.Offer.sponsor:type_name -> federation.v1.Sponsor
-	0, // 1: federation.v1.Federation.CheckIn:input_type -> federation.v1.Offer
-	4, // 2: federation.v1.Federation.Worker:input_type -> federation.v1.Reply
-	3, // 3: federation.v1.Federation.Import:input_type -> federation.v1.Job
-	2, // 4: federation.v1.Federation.CheckIn:output_type -> federation.v1.Lease
-	3, // 5: federation.v1.Federation.Worker:output_type -> federation.v1.Job
-	4, // 6: federation.v1.Federation.Import:output_type -> federation.v1.Reply
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	5, // 1: federation.v1.Offer.model_slots:type_name -> federation.v1.Offer.ModelSlotsEntry
+	0, // 2: federation.v1.Federation.CheckIn:input_type -> federation.v1.Offer
+	4, // 3: federation.v1.Federation.Worker:input_type -> federation.v1.Reply
+	3, // 4: federation.v1.Federation.Import:input_type -> federation.v1.Job
+	2, // 5: federation.v1.Federation.CheckIn:output_type -> federation.v1.Lease
+	3, // 6: federation.v1.Federation.Worker:output_type -> federation.v1.Job
+	4, // 7: federation.v1.Federation.Import:output_type -> federation.v1.Reply
+	5, // [5:8] is the sub-list for method output_type
+	2, // [2:5] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_internal_federation_federation_proto_init() }
@@ -489,7 +505,7 @@ func file_internal_federation_federation_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_federation_federation_proto_rawDesc), len(file_internal_federation_federation_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

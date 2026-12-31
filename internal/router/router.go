@@ -54,7 +54,7 @@ type seenModels struct {
 // Router routes requests by model to the discovered endpoints.
 type Router struct {
 	hub              *hub
-	localLoad        atomic.Int32
+	load             modelLoad
 	sponsor          atomic.Pointer[pb.Sponsor]
 	imports          atomic.Pointer[importCatalog]
 	metrics          *routerMetrics
@@ -189,6 +189,9 @@ func New(cfg config.Config) (*Router, error) {
 		if err := result.hub.reload(); err != nil {
 			return nil, err
 		}
+	}
+	if cfg.Contributor != nil {
+		result.load.changed = make(chan struct{}, 1)
 	}
 	result.metrics = newRouterMetrics(result)
 	if err := result.reloadSponsor(); err != nil {

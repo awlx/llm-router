@@ -169,6 +169,7 @@ Run `llm-router -version` to show the installed version.
 | `canonicalize_tools` | `false` | Sort `tools` (and legacy `functions`) entries and their JSON object keys to prevent prefix-cache misses. |
 | `prefix_cache_diagnostics` | `false` | Track per-conversation prefix hash drift in metrics and logs without storing prompts. |
 | `endpoints[].name` | | Unique server name. Metrics and logs use this name. |
+| `endpoints[].parallelism` | `0` | Concurrent requests the backend can serve across its model IDs. Used for [contributor capacity](docs/federation.md#share-spare-capacity). `0` means unknown. |
 | `endpoints[].url` | | Server address. The router removes a trailing `/v1`. |
 | `endpoints[].api_key` | | API key for a server that needs authentication, for example vLLM with `--api-key`. |
 | `endpoints[].api_key_env` | | Name of an environment variable that contains the API key. Use this or `api_key`, not both. |
@@ -491,6 +492,9 @@ client IP, model, server name, status, outcome, duration and body sizes.
 | `llm_router_guests` | Gauge | none |
 | `llm_router_contributor_connected` | Gauge | none |
 | `llm_router_contributor_slots` | Gauge | none |
+| `llm_router_contributor_model_slots` | Gauge | `endpoint`, `model` |
+| `llm_router_federation_model_slots` | Gauge | `contributor`, `model` |
+| `llm_router_federation_model_in_flight` | Gauge | `contributor`, `model` |
 | `llm_router_contributor_in_flight` | Gauge | `endpoint`, `model` |
 | `llm_router_contributor_requests_total` | Counter | `endpoint`, `model`, `route`, `code`, `outcome` |
 | `llm_router_contributor_request_duration_seconds` | Histogram | `endpoint`, `model`, `route` |

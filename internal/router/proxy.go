@@ -175,10 +175,6 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 	if r.forwardImport(writer, request, caller, model, body, observation) {
 		return
 	}
-	if r.config.Contributor != nil {
-		r.localLoad.Add(1)
-		defer r.localLoad.Add(-1)
-	}
 	convID := request.Header.Get(conversationHeader)
 	if r.auto != nil && model == config.AutoModel &&
 		(request.URL.Path == "/v1/chat/completions" || request.URL.Path == "/v1/responses") {
@@ -242,6 +238,10 @@ func (r *Router) proxy(writer http.ResponseWriter, request *http.Request, caller
 }
 
 func (r *Router) forward(writer http.ResponseWriter, request *http.Request, upstream *endpoint, model string, observation *requestObservation, caller principal) {
+	if r.config.Contributor != nil {
+		r.trackLocal(model, upstream, 1)
+		defer r.trackLocal(model, upstream, -1)
+	}
 	observation.endpoint, observation.model, observation.outcome = upstream.config.Name, model, "completed"
 	inflight := r.metrics.inflight.WithLabelValues(upstream.config.Name, model)
 	inflight.Inc()

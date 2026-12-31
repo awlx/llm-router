@@ -41,6 +41,9 @@ func (a accountFile) validate(kind AccountKind) error {
 		return errors.New("only one sponsor account is allowed")
 	}
 	for _, entry := range a.Accounts {
+		if entry.MaxInFlightPerModel != 0 && (kind != Contributors || entry.MaxInFlightPerModel < 0 || entry.MaxInFlightPerModel > entry.MaxInFlight) {
+			return errors.New("per-model slots are only for contributors and cannot exceed total slots")
+		}
 		if !strings.HasPrefix(entry.KeyPrefix, kind.Prefix()) || len(entry.KeyPrefix) != len(kind.Prefix())+6 {
 			return errors.New("invalid account key prefix")
 		}

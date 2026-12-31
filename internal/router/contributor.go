@@ -27,17 +27,22 @@ import (
 func (r *Router) offer() *pb.Offer {
 	c := r.config.Contributor
 	snapshot := r.currentSnapshot()
-	msg := &pb.Offer{Slots: uint32(c.MaxInFlight), LocalLoad: uint32(r.localLoad.Load())}
-	for id := range snapshot.models {
+	r.load.mu.Lock()
+	defer r.load.mu.Unlock()
+	msg := &pb.Offer{Slots: uint32(c.MaxInFlight), ModelSlots: make(map[string]uint32)}
+	for _, count := range r.load.local {
+		msg.LocalLoad += uint32(count)
+	}
+	for id, up := range snapshot.models {
 		if offered(c, id) {
 			msg.Models = append(msg.Models, id)
+			if limit := r.modelLimit(id, up); limit < c.MaxInFlight {
+				msg.ModelSlots[id] = uint32(limit)
+			}
 		}
 	}
 	msg.Sponsor = r.sponsor.Load()
 	msg.WantImports = len(c.ImportModels) > 0 && (c.SponsorFile == "" || msg.Sponsor != nil)
-	if c.LocalPriority && msg.LocalLoad > 0 {
-		msg.Draining = true
-	}
 	return msg
 }
 
@@ -176,6 +181,13 @@ func (r *Router) session(parent context.Context, client pb.FederationClient, key
 			return ctx.Err()
 		case <-control.Context().Done():
 			return control.Context().Err()
+		case <-r.load.changed:
+			// Coalesce bursts without waiting for the next heartbeat.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
 		case <-time.After(interval):
 		}
 	}
@@ -260,12 +272,13 @@ func (r *Router) executeJob(ctx context.Context, send func(*pb.Reply) error, job
 	if !proxyRoutes[job.Path] || !offered(c, job.Model) || !validJobModel(job.Body, job.Model) {
 		return deny(403)
 	}
-	if c.LocalPriority && r.localLoad.Load() > 0 {
-		return deny(429)
-	}
 	if up == nil {
 		return deny(503)
 	}
+	if !r.acquireModel(job.Model, up) {
+		return deny(429)
+	}
+	defer r.releaseModel(job.Model, up)
 	body := job.Body
 	if up.config.ModelPrefix != "" {
 		var err error
