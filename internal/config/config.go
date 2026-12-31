@@ -15,8 +15,10 @@ import (
 
 // EndpointConfig describes one OpenAI-compatible model server.
 type EndpointConfig struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
+	// Parallelism is the shared inference capacity across all IDs on this endpoint.
+	Parallelism int    `json:"parallelism,omitempty"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
 	// APIKey is sent as a bearer token for discovery and proxied requests to this endpoint.
 	APIKey string `json:"api_key,omitempty"`
 	// APIKeyEnv names an environment variable that contains the API key.
@@ -195,6 +197,9 @@ func Complete(config Config) (Config, error) {
 	}
 	names := map[string]bool{}
 	for index, item := range config.Endpoints {
+		if item.Parallelism < 0 {
+			return Config{}, fmt.Errorf("endpoint %q: parallelism must not be negative", item.Name)
+		}
 		item.URL = normalizeEndpointURL(item.URL)
 		config.Endpoints[index].URL = item.URL
 		parsed, parseErr := url.ParseRequestURI(item.URL)

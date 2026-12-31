@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -47,18 +48,20 @@ type Hub struct {
 }
 
 type Contributor struct {
-	MetricsListen string   `json:"metrics_listen,omitempty"`
-	ImportModels  []string `json:"import_models,omitempty"`
-	ImportPrefix  string   `json:"import_prefix,omitempty"`
-	PreferLocal   *bool    `json:"prefer_local,omitempty"`
-	PinFile       string   `json:"pin_file"`
-	CAFile        string   `json:"ca_file,omitempty"`
-	SponsorFile   string   `json:"sponsor_file,omitempty"`
-	Hub           string   `json:"hub"`
-	APIKeyEnv     string   `json:"api_key_env"`
-	OfferModels   []string `json:"offer_models"`
-	MaxInFlight   int      `json:"max_in_flight"`
-	LocalPriority bool     `json:"local_priority,omitempty"`
+	MaxInFlightPerModel int            `json:"max_in_flight_per_model,omitempty"`
+	ModelLimits         map[string]int `json:"model_limits,omitempty"`
+	MetricsListen       string         `json:"metrics_listen,omitempty"`
+	ImportModels        []string       `json:"import_models,omitempty"`
+	ImportPrefix        string         `json:"import_prefix,omitempty"`
+	PreferLocal         *bool          `json:"prefer_local,omitempty"`
+	PinFile             string         `json:"pin_file"`
+	CAFile              string         `json:"ca_file,omitempty"`
+	SponsorFile         string         `json:"sponsor_file,omitempty"`
+	Hub                 string         `json:"hub"`
+	APIKeyEnv           string         `json:"api_key_env"`
+	OfferModels         []string       `json:"offer_models"`
+	MaxInFlight         int            `json:"max_in_flight"`
+	LocalPriority       bool           `json:"local_priority,omitempty"`
 }
 
 func ValidateMetricsListen(address string) error {
@@ -122,6 +125,14 @@ func (c *Config) validateFederation() error {
 		}
 		if n.MaxInFlight < 1 || n.MaxInFlight > MaxSlots || len(n.OfferModels) == 0 {
 			return errors.New("contributor requires 1 to 128 slots and explicit offer_models")
+		}
+		if n.MaxInFlightPerModel < 0 || n.MaxInFlightPerModel > n.MaxInFlight {
+			return errors.New("max_in_flight_per_model must be between 0 and max_in_flight")
+		}
+		for id, limit := range n.ModelLimits {
+			if id == "" || id != strings.TrimSpace(id) || id == "*" || id == AutoModel || limit < 1 || limit > n.MaxInFlight || !(slices.Contains(n.OfferModels, "*") || slices.Contains(n.OfferModels, id)) {
+				return errors.New("model_limits requires offered model IDs and limits from 1 to max_in_flight")
+			}
 		}
 		for _, id := range n.OfferModels {
 			if id == "" || strings.TrimSpace(id) != id || (id == "*" && len(n.OfferModels) != 1) || id == AutoModel {

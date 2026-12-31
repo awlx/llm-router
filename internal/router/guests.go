@@ -42,16 +42,17 @@ func (p principal) allowsModel(model string) bool {
 }
 
 type guestEntry struct {
-	allowSponsor      bool
-	name              string
-	salt              [16]byte
-	digest            [sha256.Size]byte
-	disabled          bool
-	allowAll          bool
-	allowed           map[string]bool
-	maxInFlight       int
-	requestsPerMinute int
-	maxRequestBytes   int64
+	maxInFlightPerModel int
+	allowSponsor        bool
+	name                string
+	salt                [16]byte
+	digest              [sha256.Size]byte
+	disabled            bool
+	allowAll            bool
+	allowed             map[string]bool
+	maxInFlight         int
+	requestsPerMinute   int
+	maxRequestBytes     int64
 }
 
 // Only sponsored identities contain a slash. Share their limit across
@@ -112,14 +113,15 @@ func compileGuests(cfg config.GuestsConfig) ([]*guestEntry, map[string]*guestEnt
 			return nil, nil, err
 		}
 		entry := &guestEntry{
-			allowSponsor:      item.AllowSponsor,
-			name:              item.Name,
-			salt:              salt,
-			digest:            digest,
-			disabled:          item.Disabled,
-			maxInFlight:       item.MaxInFlight,
-			requestsPerMinute: item.RequestsPerMinute,
-			maxRequestBytes:   item.MaxRequestBytes,
+			maxInFlightPerModel: item.MaxInFlightPerModel,
+			allowSponsor:        item.AllowSponsor,
+			name:                item.Name,
+			salt:                salt,
+			digest:              digest,
+			disabled:            item.Disabled,
+			maxInFlight:         item.MaxInFlight,
+			requestsPerMinute:   item.RequestsPerMinute,
+			maxRequestBytes:     item.MaxRequestBytes,
 		}
 		if len(item.AllowedModels) == 1 && item.AllowedModels[0] == "*" {
 			entry.allowAll = true

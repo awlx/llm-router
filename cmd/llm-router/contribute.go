@@ -17,7 +17,7 @@ import (
 
 type quickStart struct {
 	hub, pin, ca, endpoint, models, name, state string
-	slots                                       int
+	slots, perModel                             int
 }
 
 func (q *quickStart) flags(fs *flag.FlagSet) {
@@ -29,6 +29,7 @@ func (q *quickStart) flags(fs *flag.FlagSet) {
 	fs.StringVar(&q.name, "name", "", "personal sponsor name")
 	fs.StringVar(&q.state, "state", "", "persistent directory (default: user config directory/llm-router)")
 	fs.IntVar(&q.slots, "max-in-flight", 1, "maximum shared worker slots")
+	fs.IntVar(&q.perModel, "max-in-flight-per-model", 0, "per-model slot ceiling (0 = shared limit only)")
 }
 
 func (q *quickStart) requested(fs *flag.FlagSet) bool {
@@ -76,7 +77,8 @@ func (q quickStart) prepare(out io.Writer) (config.Config, error) {
 		c.Endpoints[0].APIKeyEnv = "LLM_BACKEND_KEY"
 	}
 	c.Contributor = &config.Contributor{
-		Hub: q.hub, APIKeyEnv: "LLM_HUB_KEY", OfferModels: models, MaxInFlight: q.slots, CAFile: q.ca,
+		MaxInFlightPerModel: q.perModel,
+		Hub:                 q.hub, APIKeyEnv: "LLM_HUB_KEY", OfferModels: models, MaxInFlight: q.slots, CAFile: q.ca,
 		PinFile: filepath.Join(dir, "hub.pin"), SponsorFile: filepath.Join(dir, "sponsors.json"),
 	}
 	c, err = config.Complete(c)

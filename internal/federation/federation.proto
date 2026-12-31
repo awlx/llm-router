@@ -17,6 +17,8 @@ message Offer {
   bool draining = 4;
   Sponsor sponsor = 5;
   bool want_imports = 6;
+  // Missing IDs use the shared slot limit. Zero pauses dispatch, not discovery.
+  map<string, uint32> model_slots = 7;
 }
 
 message Sponsor {

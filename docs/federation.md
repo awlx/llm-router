@@ -161,11 +161,58 @@ not depend on hub availability.
   and aliases, except `auto`. The hub also applies the contributor's
   `-models` list. Both sides must permit a model. No remote model is re-exported.
 - The smaller slot limit wins (1 to 128). All models share the slots.
-  `local_priority` pauses new remote work while local inference is active.
+  `local_priority` gives local requests priority on the affected model.
   It does not interrupt a running request or reserve GPU memory.
 - Only inference paths and JSON bodies cross the worker stream. Client
   authorization and cookies stay at the hub. Local upstream credentials
   stay at the contributor.
+
+## Share spare capacity
+
+Set `parallelism` on each endpoint to the number of requests that backend
+can run at once. Count all aliases on the same endpoint together. For example:
+
+```json
+{"name":"local","url":"http://127.0.0.1:8000","parallelism":4}
+```
+
+Set these fields inside `contributor`:
+
+```json
+{
+  "max_in_flight": 8,
+  "max_in_flight_per_model": 2,
+  "local_priority": true
+}
+```
+
+With four independent backends, the hub can send up to two requests per
+model and eight in total. On a four-slot backend, two local requests leave
+two slots for the hub. Three leave one. Four leave none. The contributor
+checks capacity again when each job arrives. It counts only traffic routed
+through this instance and never interrupts a running job.
+
+If `parallelism` is unknown, local priority pauses only the model in use.
+Omit `max_in_flight_per_model` or set it to zero for a shared pool. Use
+`"model_limits": {"demo": 1}` to override the contributor default for one ID.
+The CLI equivalent of the default is `-max-in-flight-per-model 2`.
+
+The hub administrator can also cap each model for a contributor:
+
+```sh
+llm-router contributors update -config hub.json -name alice -max-in-flight 8 -max-in-flight-per-model 2
+```
+
+Reload the hub account file. The smaller hub and contributor limits win.
+User limits stay separate. Busy models stay in `GET /v1/models`; if all
+providers are busy, inference returns `429` with `Retry-After`. A withdrawn
+model disappears when no connected worker offers it. Older contributors
+can still pause their entire pool. Upgrade the hub first.
+
+Compare `llm_router_contributor_model_slots` with `llm_router_contributor_in_flight`
+on the contributor. On the hub compare `llm_router_federation_model_slots`
+with `llm_router_federation_model_in_flight`. Slot gauges are ceilings, not
+free counts. Models share the global limit.
 
 ## Import hub models
 

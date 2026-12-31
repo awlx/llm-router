@@ -23,7 +23,7 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 	path := fs.String("file", "", "account file")
 	cfgPath := fs.String("config", os.Getenv("LLM_ROUTER_CONFIG"), "hub configuration")
 	var name, models string
-	var slots, rpm int
+	var slots, perModel, rpm int
 	var limit int64
 	var sponsor bool
 	if op != "list" {
@@ -42,6 +42,7 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 			slots = config.SponsorSlots
 		}
 		if kind == config.Contributors {
+			fs.IntVar(&perModel, "max-in-flight-per-model", 0, "per-model slot ceiling (0 = shared limit only)")
 			fs.BoolVar(&sponsor, "allow-sponsor", op == "add", "allow one live sponsored user (enabled for new contributors)")
 		}
 		if kind == config.Users {
@@ -84,7 +85,11 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 	}
 	if op == "list" {
 		for _, a := range cfg.Guests {
-			fmt.Fprintf(out, "%s enabled=%t models=%s max_in_flight=%d rpm=%d max_request_bytes=%d allow_sponsor=%t\n", a.Name, !a.Disabled, strings.Join(a.AllowedModels, ","), a.MaxInFlight, a.RequestsPerMinute, a.MaxRequestBytes, a.AllowSponsor)
+			fmt.Fprintf(out, "%s enabled=%t models=%s max_in_flight=%d rpm=%d max_request_bytes=%d allow_sponsor=%t", a.Name, !a.Disabled, strings.Join(a.AllowedModels, ","), a.MaxInFlight, a.RequestsPerMinute, a.MaxRequestBytes, a.AllowSponsor)
+			if kind == config.Contributors {
+				fmt.Fprintf(out, " max_in_flight_per_model=%d", a.MaxInFlightPerModel)
+			}
+			fmt.Fprintln(out)
 		}
 		return nil
 	}
@@ -107,7 +112,7 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 	case "add", "update":
 		set := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-		if op == "update" && !set["models"] && !set["max-in-flight"] && !set["rpm"] && !set["max-request-bytes"] && !set["allow-sponsor"] {
+		if op == "update" && !set["models"] && !set["max-in-flight"] && !set["max-in-flight-per-model"] && !set["rpm"] && !set["max-request-bytes"] && !set["allow-sponsor"] {
 			return errors.New("specify an account setting to update")
 		}
 		if op == "add" || set["models"] {
@@ -118,6 +123,9 @@ func runAccounts(kind config.AccountKind, args []string, out, stderr io.Writer) 
 		}
 		if op == "add" || set["max-in-flight"] {
 			entry.MaxInFlight = slots
+		}
+		if set["max-in-flight-per-model"] {
+			entry.MaxInFlightPerModel = perModel
 		}
 		if set["rpm"] {
 			entry.RequestsPerMinute = rpm

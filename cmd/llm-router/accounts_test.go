@@ -10,6 +10,34 @@ import (
 	"github.com/awlx/llm-router/internal/config"
 )
 
+func TestContributorSlotUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	run := func(op string, args ...string) error {
+		return runAccounts(config.Contributors, append([]string{op, "-file", path, "-name", "node"}, args...), io.Discard, io.Discard)
+	}
+	if err := run("add", "-models", "a,b"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := config.LoadAccounts(path, config.Contributors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run("update", "-max-in-flight", "8", "-max-in-flight-per-model", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("update", "-max-in-flight-per-model", "9"); err == nil {
+		t.Fatal("accepted a limit above the global ceiling")
+	}
+	after, err := config.LoadAccounts(path, config.Contributors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := after.Guests[0]
+	if a.MaxInFlight != 8 || a.MaxInFlightPerModel != 2 || a.KeyHash != before.Guests[0].KeyHash || !a.AllowSponsor {
+		t.Fatal("unexpected contributor settings")
+	}
+}
+
 func TestContributorSponsorDefault(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "contributors.json")
 	run := func(op, name string, args ...string) {

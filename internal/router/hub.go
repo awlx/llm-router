@@ -65,8 +65,8 @@ type node struct {
 	importToken          string
 	wantImports          bool
 	stop                 chan struct{}
-	models               map[string]bool
-	workers              map[*worker]bool // true while reserved
+	models               map[string]int     // model ID -> effective limit, including paused models
+	workers              map[*worker]string // reserved model, empty while idle
 	slots, local, active int
 	last                 time.Time
 	latency              time.Duration
@@ -170,7 +170,7 @@ func (h *hub) register(token string) (*node, error) {
 		if h.nodes[key.name] != nil {
 			return nil, status.Error(codes.AlreadyExists, "contributor already connected")
 		}
-		n := &node{key: key, session: hex.EncodeToString(nonce[:32]), importToken: hex.EncodeToString(nonce[32:]), workers: map[*worker]bool{}, stop: make(chan struct{})}
+		n := &node{key: key, session: hex.EncodeToString(nonce[:32]), importToken: hex.EncodeToString(nonce[32:]), workers: map[*worker]string{}, stop: make(chan struct{})}
 		h.nodes[key.name] = n
 		return n, nil
 	}
@@ -197,6 +197,28 @@ func receive[T any](ctx context.Context, recv func() (*T, error)) <-chan *T {
 	return out
 }
 
+func (n *node) acceptedModels(offer *pb.Offer, slots int) map[string]int {
+	models := make(map[string]int)
+	if limit := n.key.maxInFlightPerModel; limit > 0 {
+		slots = min(slots, limit)
+	}
+	for _, id := range offer.Models {
+		if id == "" || len(id) > 256 || id == "*" || id == config.AutoModel || !n.key.allowsModel(id) {
+			continue
+		}
+		limit := slots
+		if v, ok := offer.ModelSlots[id]; ok {
+			limit = int(min(v, uint32(slots)))
+		}
+		// Legacy contributors drain the entire pool during local requests.
+		if offer.Draining {
+			limit = 0
+		}
+		models[id] = limit
+	}
+	return models
+}
+
 func (h *hub) CheckIn(stream pb.Federation_CheckInServer) error {
 	n, err := h.register(bearer(stream.Context()))
 	if err != nil {
@@ -219,12 +241,7 @@ func (h *hub) CheckIn(stream pb.Federation_CheckInServer) error {
 				return status.Error(codes.InvalidArgument, "invalid capacity")
 			}
 			slots := min(int(offer.Slots), max(1, n.key.maxInFlight))
-			models := map[string]bool{}
-			for _, id := range offer.Models {
-				if id != "" && len(id) <= 256 && id != "*" && id != config.AutoModel && n.key.allowsModel(id) && !offer.Draining {
-					models[id] = true
-				}
-			}
+			models := n.acceptedModels(offer, slots)
 			var sponsor *guestEntry
 			if s := offer.Sponsor; s != nil && n.key.allowSponsor {
 				salt, digest, err := config.ParseGuestKeyHash(s.KeyHash)
@@ -278,7 +295,7 @@ func (h *hub) attach(token string, w *worker) *node {
 	defer h.mu.Unlock()
 	for _, n := range h.nodes {
 		if n.session == token && len(n.workers) < n.slots {
-			n.workers[w] = false
+			n.workers[w] = ""
 			h.publish()
 			return n
 		}
@@ -295,7 +312,7 @@ func (h *hub) Worker(stream pb.Federation_WorkerServer) error {
 	defer func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if n.workers[w] {
+		if n.workers[w] != "" {
 			n.active--
 		}
 		delete(n.workers, w)
@@ -355,7 +372,7 @@ func (h *hub) exchange(stream pb.Federation_WorkerServer, n *node, w *worker, d 
 			if msg.Done {
 				h.mu.Lock()
 				n.active--
-				n.workers[w] = false
+				n.workers[w] = ""
 				h.mu.Unlock()
 			}
 			select {
@@ -374,14 +391,18 @@ func (h *hub) exchange(stream pb.Federation_WorkerServer, n *node, w *worker, d 
 	}
 }
 
-func (h *hub) prefer(n, other *node, affinity string) bool {
+func (h *hub) prefer(n, other *node, affinity, model string) bool {
 	// Rendezvous hashing keeps a conversation on the same available node without retaining history.
 	if affinity != "" {
 		a := sha256.Sum256([]byte(affinity + "\x00" + n.key.name))
 		b := sha256.Sum256([]byte(affinity + "\x00" + other.key.name))
 		return string(a[:]) > string(b[:])
 	}
-	a, b := (n.active+n.local)*other.slots, (other.active+other.local)*n.slots
+	a, b := n.modelActive(model)*other.models[model], other.modelActive(model)*n.models[model]
+	if a != b {
+		return a < b
+	}
+	a, b = (n.active+n.local)*other.slots, (other.active+other.local)*n.slots
 	if a != b {
 		return a < b
 	}
@@ -389,6 +410,18 @@ func (h *hub) prefer(n, other *node, affinity string) bool {
 		return n.latency < other.latency
 	}
 	return n.lastPick < other.lastPick
+}
+
+// Count reservations from the live workers, so disconnects and model
+// withdrawals cannot leave stale counters or reset an active reservation.
+func (n *node) modelActive(id string) int {
+	count := 0
+	for _, model := range n.workers {
+		if model == id {
+			count++
+		}
+	}
+	return count
 }
 
 func (h *hub) reserve(d *dispatch, affinity string, source *node) (*worker, string) {
@@ -403,14 +436,14 @@ func (h *hub) reserve(d *dispatch, affinity string, source *node) (*worker, stri
 		if n == source {
 			continue
 		}
-		if !n.models[d.job.Model] || n.active >= n.slots || time.Since(n.last) > time.Duration(h.router.config.Hub.HeartbeatTimeoutSeconds)*time.Second {
+		if n.active >= n.slots || n.models[d.job.Model] <= n.modelActive(d.job.Model) || time.Since(n.last) > time.Duration(h.router.config.Hub.HeartbeatTimeoutSeconds)*time.Second {
 			continue
 		}
-		for w, busy := range n.workers {
-			if busy {
+		for w, model := range n.workers {
+			if model != "" {
 				continue
 			}
-			if best == nil || h.prefer(n, best, affinity) {
+			if best == nil || h.prefer(n, best, affinity, d.job.Model) {
 				best, selected = n, w
 			}
 			break
@@ -423,7 +456,7 @@ func (h *hub) reserve(d *dispatch, affinity string, source *node) (*worker, stri
 	d.job.Id = h.next
 	best.lastPick = h.next
 	best.active++
-	best.workers[selected] = true
+	best.workers[selected] = d.job.Model
 	selected.jobs <- d
 	return selected, best.key.name
 }

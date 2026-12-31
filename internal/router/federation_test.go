@@ -127,7 +127,7 @@ func TestFederation(t *testing.T) {
 		}))
 		t.Cleanup(backend.Close)
 		c := config.Default()
-		c.Contributor = &config.Contributor{OfferModels: models, MaxInFlight: 2, SponsorFile: sponsorFile}
+		c.Contributor = &config.Contributor{OfferModels: models, MaxInFlight: 2, SponsorFile: sponsorFile, LocalPriority: true}
 		c.Contributor.ImportModels = []string{"*"}
 		c.Contributor.ImportPrefix = "hub/"
 		c.Endpoints = []config.EndpointConfig{{Name: "local", URL: backend.URL, APIKey: "backend"}}
@@ -147,6 +147,29 @@ func TestFederation(t *testing.T) {
 		t.Fatal("hub allowlist ignored")
 	}
 	const path = "/v1/chat/completions"
+	local.trackLocal("m", local.endpoints[0], 1)
+	waitPool(t, func() bool {
+		h.hub.mu.Lock()
+		defer h.hub.mu.Unlock()
+		n := h.hub.nodes["a"]
+		if n == nil {
+			return false
+		}
+		limit, ok := n.models["m"]
+		return ok && limit == 0
+	})
+	if got := serveWithKey(h, "GET", "/v1/models", key); got.Code != 200 || !strings.Contains(got.Body.String(), `"id":"m"`) {
+		t.Fatalf("busy contributor disappeared: %s", got.Body)
+	}
+	if got := serveWithKey(h, "POST", path, key); got.Code != 429 || got.Header().Get("Retry-After") == "" {
+		t.Fatal("busy model should reject inference, not disappear")
+	}
+	local.trackLocal("m", local.endpoints[0], -1)
+	waitPool(t, func() bool {
+		h.hub.mu.Lock()
+		defer h.hub.mu.Unlock()
+		return h.hub.nodes["a"] != nil && h.hub.nodes["a"].models["m"] == 1
+	})
 	if got := serveWithKey(h, "POST", path, key); got.Code != 201 || got.Body.String() != `{"model":"m"}` {
 		t.Fatalf("forward: %d %s", got.Code, got.Body)
 	}
@@ -337,7 +360,7 @@ func TestSponsorRequiresLiveApprovedOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &Router{config: config.Config{Hub: &config.Hub{HeartbeatTimeoutSeconds: 45}}}
-	n := &node{key: &guestEntry{name: "node"}, workers: map[*worker]bool{new(worker): false}, last: time.Now(), models: map[string]bool{"m": true}}
+	n := &node{key: &guestEntry{name: "node"}, workers: map[*worker]string{new(worker): ""}, last: time.Now(), models: map[string]int{"m": 1}}
 	h := &hub{router: r, nodes: map[string]*node{"node": n}}
 	if h.sponsored(token) != nil {
 		t.Fatal("accepted sponsor without opt-in")
@@ -350,7 +373,7 @@ func TestSponsorRequiresLiveApprovedOffer(t *testing.T) {
 	if h.sponsored(token) != nil {
 		t.Fatal("accepted sponsor without models")
 	}
-	n.models = map[string]bool{"m": true}
+	n.models = map[string]int{"m": 1}
 	n.last = time.Now().Add(-time.Minute)
 	if h.sponsored(token) != nil {
 		t.Fatal("accepted stale sponsor")

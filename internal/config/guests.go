@@ -37,17 +37,18 @@ type GuestsConfig struct {
 
 // GuestConfig describes one named guest API key and its limits.
 type GuestConfig struct {
-	AllowSponsor      bool     `json:"allow_sponsor,omitempty"`
-	Name              string   `json:"name"`
-	KeyHash           string   `json:"key_hash"`
-	KeyPrefix         string   `json:"key_prefix,omitempty"`
-	Disabled          bool     `json:"disabled,omitempty"`
-	AllowedModels     []string `json:"allowed_models"`
-	MaxInFlight       int      `json:"max_in_flight,omitempty"`
-	RequestsPerMinute int      `json:"requests_per_minute,omitempty"`
-	MaxRequestBytes   int64    `json:"max_request_bytes,omitempty"`
-	CreatedAt         string   `json:"created_at,omitempty"`
-	RotatedAt         string   `json:"rotated_at,omitempty"`
+	MaxInFlightPerModel int      `json:"max_in_flight_per_model,omitempty"`
+	AllowSponsor        bool     `json:"allow_sponsor,omitempty"`
+	Name                string   `json:"name"`
+	KeyHash             string   `json:"key_hash"`
+	KeyPrefix           string   `json:"key_prefix,omitempty"`
+	Disabled            bool     `json:"disabled,omitempty"`
+	AllowedModels       []string `json:"allowed_models"`
+	MaxInFlight         int      `json:"max_in_flight,omitempty"`
+	RequestsPerMinute   int      `json:"requests_per_minute,omitempty"`
+	MaxRequestBytes     int64    `json:"max_request_bytes,omitempty"`
+	CreatedAt           string   `json:"created_at,omitempty"`
+	RotatedAt           string   `json:"rotated_at,omitempty"`
 }
 
 // ValidateGuestName checks whether name is valid for logs, metrics and config.

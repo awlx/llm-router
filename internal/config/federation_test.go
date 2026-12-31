@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+func TestContributorCapacityValidation(t *testing.T) {
+	t.Setenv("TEST_NODE", "fixture")
+	c := Default()
+	c.Endpoints = []EndpointConfig{{Name: "a", URL: "http://127.0.0.1:8000", Parallelism: 4}}
+	n := &Contributor{Hub: "hub.example.org:443", PinFile: "hub.pin", APIKeyEnv: "TEST_NODE", OfferModels: []string{"a"}, MaxInFlight: 8, MaxInFlightPerModel: 2, ModelLimits: map[string]int{"a": 1}}
+	c.Contributor = n
+	if _, err := Complete(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []map[string]int{{"b": 1}, {"a": 0}, {"a": 9}, {"*": 1}} {
+		n.ModelLimits = bad
+		if _, err := Complete(c); err == nil {
+			t.Fatal("invalid model override accepted")
+		}
+	}
+	n.ModelLimits = nil
+	n.MaxInFlightPerModel = -1
+	if _, err := Complete(c); err == nil {
+		t.Fatal("negative model cap accepted")
+	}
+	n.MaxInFlightPerModel = 0
+	c.Endpoints[0].Parallelism = -1
+	if _, err := Complete(c); err == nil {
+		t.Fatal("negative backend capacity accepted")
+	}
+}
+
 func TestMetricsListen(t *testing.T) {
 	for _, addr := range []string{"", "127.0.0.1:9096", "[::1]:9096"} {
 		if err := ValidateMetricsListen(addr); err != nil {
